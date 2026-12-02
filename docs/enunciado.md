@@ -1,7 +1,8 @@
 # Enunciado original del desafío
 
 Texto del desafío tal como lo envió tapi. Es la fuente de los requisitos; `diseno.md` y
-`especificacion.md` lo interpretan y completan.
+`especificacion.md` lo interpretan y completan, y los cuatro criterios de evaluación se
+responden en los entregables (índice en [README.md](README.md)).
 
 ---
 

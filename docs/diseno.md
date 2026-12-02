@@ -1,21 +1,37 @@
 # Despachador diario de consultas: documento de diseño
 
-Este documento responde a los cuatro criterios del desafío: diagrama de arquitectura,
-justificación de las decisiones, ciclo de vida de desarrollo y plan de desarrollo. El detalle
-exacto del comportamiento está en la [especificación](especificacion.md), las decisiones una por
-una en los [ADR](adr/README.md) y las reglas del repositorio en
+Base común de los cuatro entregables ([índice](README.md)): problema, requisitos, supuestos,
+casos borde, capacidad, operación, seguridad y límites.
+
+El detalle exacto del comportamiento está en la [especificación](especificacion.md), las decisiones
+una por una en los [ADR](adr/README.md) y las reglas del repositorio en
 [reglas-de-arquitectura.md](reglas-de-arquitectura.md).
 
-**Estado.** La lógica completa está construida y probada, y corre en Docker con Postgres y un
-emulador de SQS. La parte de AWS (secciones 5 y 11) es una propuesta: no hay infraestructura
-desplegada y nada corrió todavía contra servicios reales. Cada afirmación de este documento que
-se puede comprobar dice cómo, en la sección 15.
+## 1. Contexto y resumen
 
-## 1. Resumen
+### Contexto de negocio (hipótesis)
+
+El enunciado no dice para qué sirven las consultas. Estas son las hipótesis con las que se
+leyeron los requisitos; las preguntas para confirmarlas están en la [sección 3](#3-supuestos-y-preguntas-abiertas).
+
+- Cada registro representa algo que hay que mantener al día contra un proveedor externo, por
+  ejemplo el estado de una cuenta, una deuda o un trámite. Una consulta por día alcanza para esa
+  frescura y más consultas no agregan valor.
+- La consulta pasa por una API interna que a su vez llama al proveedor. Varios proveedores son
+  sistemas que no toleran requests simultáneos: sesiones únicas, bloqueos por usuario, límites
+  contractuales o sistemas viejos que se degradan con concurrencia.
+- Por eso "evitar concurrencia" se toma como regla dura y "distribuidas a lo largo del día" como
+  una forma de no castigar a nadie con ráfagas.
+
+De ahí salen dos consecuencias para el diseño: cada proveedor es un único carril, con una sola llamada en curso a la vez ([sección 4.1 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#41-por-qué-el-message-group-no-alcanza)),
+y cuando el carril de un proveedor no alcanza para el día, lo que queda se informa en vez de
+apurarse ([sección 4.4 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#44-cómo-se-sabe-que-no-se-perdió-nada) y [sección 5](#5-capacidad-y-escala)).
+
+### Resumen
 
 Una tabla existente tiene 1.000.000 de registros `(id, proveedor, endpoint, body)`. Hay que hacer
 una consulta por registro por día a una API interna, repartidas en el día, guardar el resultado,
-distinguir errores reintentables y **no llamar nunca dos veces a la vez al mismo proveedor**.
+distinguir errores retryable y **no llamar nunca dos veces a la vez al mismo proveedor**.
 
 Ese último requisito es el que define el diseño. Cada proveedor es un único carril, y de ahí
 sale el techo del sistema, que no depende de ningún servicio:
@@ -24,896 +40,534 @@ sale el techo del sistema, que no depende de ningún servicio:
 registros de un proveedor × latencia de la API ≤ 86.400 s por día
 ```
 
-| Requisito del enunciado            | Cómo se resuelve                                                                                                 | Dónde se prueba                                                           |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Una consulta diaria, repartida     | 1.440 slots de un minuto; cada registro tiene un slot fijo por hash; un planificador encola el slot del minuto   | Medido con 1M de filas: 616 a 777 registros por slot                      |
-| Guardar el resultado               | Una **ejecución** por registro y día, con máquina de estados y un único resultado terminal                       | Tests de propiedades sobre la máquina de estados                          |
-| Errores reintentables y no         | Una función pura clasifica cada resultado por clase y por **alcance** (registro o proveedor); backoff con jitter | Un test por fila de la tabla                                              |
-| Sin concurrencia por proveedor     | Dos barreras: grupo FIFO por proveedor y un _lease_ con vencimiento                                              | Simulador con fallas inyectadas; la API simulada cuenta llamadas en vuelo |
-| 1M de registros que escala N veces | Lecturas paginadas por clave, cola siempre corta, calculadora de factibilidad por proveedor                      | `pnpm feasibility`; mediciones de la sección 10                           |
+| Requisito o consideración del enunciado | Cómo se resuelve                                                                                                                                                                                                                                     | Dónde se prueba o se explica                                                                                                                                                                                              |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Una consulta diaria, repartida          | El día se parte en 1.440 slots de 57,5 s en las primeras 23 horas; cada registro tiene un slot base por hash que rota con la fecha; un planner encola los slots que vencen                                                                           | Medido con 1M de filas: 616 a 777 registros por slot                                                                                                                                                                      |
+| Guardar el resultado                    | Una **ejecución** por registro y día, con máquina de estados y un único resultado terminal                                                                                                                                                           | Tests de propiedades sobre la máquina de estados                                                                                                                                                                          |
+| Errores retryable y non-retryable       | Una función pura clasifica cada resultado por clase y por **alcance** (registro o proveedor); backoff con jitter                                                                                                                                     | Un test por fila de la tabla                                                                                                                                                                                              |
+| Sin concurrencia por proveedor          | Dos barreras: message group por proveedor y un lease, un permiso exclusivo con vencimiento guardado en la base                                                                                                                                       | Simulador con fallas inyectadas; el mock de la API interna cuenta llamadas in-flight                                                                                                                                      |
+| 1M de registros que escala N veces      | Lecturas paginadas por clave, cola corta, calculadora de factibilidad por proveedor                                                                                                                                                                  | `pnpm feasibility`; mediciones de la [sección 5](#5-capacidad-y-escala)                                                                                                                                                   |
+| Todo el stack de AWS                    | SQS FIFO, ECS Fargate, Lambda, EventBridge Scheduler, RDS PostgreSQL, S3, Secrets Manager, CloudWatch                                                                                                                                                | [Sección 1 del diagrama de arquitectura](entregables/1-diagrama-de-arquitectura.md#1-arquitectura-en-aws) y ADR 0009 a 0011                                                                                               |
+| Misma región y cuenta                   | Los procesos corren en subnets privadas de una VPC y llegan a los servicios de AWS por endpoints de VPC; la API interna comparte con nosotros la quota de concurrencia de Lambda de la cuenta                                                        | [Sección 3](#3-supuestos-y-preguntas-abiertas), [sección 1 del diagrama de arquitectura](entregables/1-diagrama-de-arquitectura.md#1-arquitectura-en-aws) y [sección 6.3](#63-seguridad); ADR 0010                        |
+| La API interna ejecuta dos lambdas      | Nuestro timeout no frena a las lambdas: tras un timeout o un 502/504 el proveedor queda en cooldown (bloqueado un tiempo, para que la llamada anterior termine del otro lado); los workers no van en Lambda para no competir por la quota con la API | [Sección 3](#3-supuestos-y-preguntas-abiertas) (supuestos S3 a S5), [sección 4.1 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#41-por-qué-el-message-group-no-alcanza), ADR 0004 y 0010 |
 
 Tres cosas de este diseño que no son la respuesta habitual:
 
-1. **Los errores tienen alcance.** Un `429` o un `401` no hablan del registro sino del proveedor:
-   pausan al proveedor en lugar de gastar los intentos de cada registro.
-2. **El grupo FIFO solo no alcanza** para garantizar la exclusión. Se rompe cuando vence la
-   visibilidad de un mensaje o cuando la API sigue trabajando después de un timeout. Por eso hay
-   una segunda barrera y un enfriamiento.
-3. **La corrección se verifica con un simulador determinista**, no solo con tests de ejemplo.
+1. **Los errores tienen alcance.** Un `429` o un `401` hablan del proveedor y pausan al
+   proveedor en lugar de gastar los intentos de cada registro.
+2. **El message group solo no alcanza** para garantizar la exclusión. Se rompe cuando vence el visibility timeout de un mensaje o cuando la API sigue trabajando después de un timeout. Por eso hay
+   una segunda barrera y un cooldown.
+3. **La corrección se verifica con un simulador determinista** además de los tests de ejemplo.
    Encontró dos errores reales que la batería de tests unitarios dejaba pasar.
 
 ## 2. Requisitos
 
 ### Funcionales
 
-| #   | Requisito                                                                                              |
-| --- | ------------------------------------------------------------------------------------------------------ |
-| F1  | Por cada registro y cada día operativo, como mucho una consulta con resultado terminal.                |
-| F2  | Las consultas se reparten de forma pareja en las 24 horas.                                             |
-| F3  | El resultado de cada consulta queda guardado y se puede consultar por registro y fecha.                |
-| F4  | Un error reintentable se reintenta con espera creciente; uno no reintentable se registra y termina.    |
-| F5  | Nunca hay dos llamadas en vuelo al mismo proveedor.                                                    |
-| F6  | Al cierre del día se sabe cuántos registros terminaron, fallaron, vencieron o faltaron, por proveedor. |
+| #   | Requisito                                                                                                                                                                                                                           |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| F1  | Cada registro tiene, por cada día operativo (24 horas exactas desde una hora fija sobre UTC), al menos un intento de consulta y como mucho una ejecución, con un único resultado terminal. Si no se pudo intentar, queda informado. |
+| F2  | Las consultas se reparten de forma pareja a lo largo del día.                                                                                                                                                                       |
+| F3  | El resultado de cada consulta queda guardado y se puede consultar por registro y fecha.                                                                                                                                             |
+| F4  | Un error retryable se reintenta con backoff creciente; uno non-retryable se registra y termina.                                                                                                                                     |
+| F5  | Nunca hay dos llamadas in-flight al mismo proveedor.                                                                                                                                                                                |
+| F6  | Al cierre del día se sabe cuántos registros terminaron, fallaron, vencieron o faltaron, por proveedor.                                                                                                                              |
 
 ### No funcionales
 
-| Atributo       | Objetivo                                                                                                  |
-| -------------- | --------------------------------------------------------------------------------------------------------- |
-| Volumen        | 1.000.000 de consultas por día: 11,6 por segundo en promedio, 694 por minuto.                             |
-| Escala         | N veces más registros sin rediseñar; el primer límite debe ser el requisito F5, no una pieza del sistema. |
-| Corrección     | F5 es un invariante, no un "mejor esfuerzo". Prevalece sobre terminar el día.                             |
-| Entrega        | Al menos una vez, con operaciones idempotentes. Nada se pierde sin que quede informado.                   |
-| Disponibilidad | Una caída de cualquier pieza detiene llamadas, pero no rompe invariantes ni corrompe estado.              |
-| Operación      | Un proveedor con problemas no afecta a los demás. Se puede pausar un proveedor a mano.                    |
-| Seguridad      | El `body` y la respuesta no se registran en logs. La tabla de origen se trata como entrada no confiable.  |
+| Atributo       | Objetivo                                                                                                   |
+| -------------- | ---------------------------------------------------------------------------------------------------------- |
+| Volumen        | 1.000.000 de consultas por día: 11,6 por segundo en promedio, 694 por minuto.                              |
+| Escala         | N veces más registros sin rediseñar; el primer límite debe ser el requisito F5 y no una pieza del sistema. |
+| Corrección     | F5 es un invariante. Prevalece sobre terminar el día.                                                      |
+| Entrega        | At-least-once, con operaciones idempotentes. Nada se pierde sin que quede informado.                       |
+| Disponibilidad | Una caída de cualquier pieza detiene llamadas, pero no rompe invariantes ni corrompe estado.               |
+| Operación      | Un proveedor con problemas no afecta a los demás y se pausa solo.                                          |
+| Seguridad      | El `body` y la respuesta no se registran en logs. La tabla de origen se trata como entrada no confiable.   |
 
 ### Objetivos operativos
 
-Son la vara contra la que se miden las alarmas de la sección 11. Los valores son una propuesta
-inicial, a ajustar con los datos de la etapa 1 del plan.
+Son la vara contra la que se miden las alarmas de la [sección 6](#6-operación-y-seguridad). Los valores son una propuesta
+inicial, a ajustar con los datos de la etapa 1 del [plan](entregables/4-plan-de-desarrollo.md).
 
-| Indicador                                   | Objetivo                                        | Cómo se mide                                    |
-| ------------------------------------------- | ----------------------------------------------- | ----------------------------------------------- |
-| Tasa de finalización del día, por proveedor | ≥ 99 % en estado terminal distinto de `expired` | Informe de conciliación                         |
-| Registros faltantes                         | 0                                               | Informe de conciliación                         |
-| Violaciones de I1                           | 0                                               | Ninguna llamada simultánea vista por la API     |
-| Atraso del planificador                     | ≤ 2 minutos                                     | Minuto actual − marca del planificador          |
-| Mensajes en la cola de descartados          | 0 al cierre del día                             | Métrica de la cola                              |
-| Llamadas que empiezan después del cierre    | 0                                               | Hora de inicio de cada intento contra el cierre |
+| Indicador                                                              | Objetivo                                                                                               | Cómo se mide                                                                                           |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Tasa de finalización del día, por proveedor                            | ≥ 99 % de lo esperado en estado terminal distinto de `expired`                                         | Informe de conciliación                                                                                |
+| Registros nunca planificados (`missing`)                               | 0                                                                                                      | Informe de conciliación, contra la marca de avance del planner (el último slot que terminó de encolar) |
+| Registros planificados sin procesar (`unprocessed`)                    | Por debajo de las altas normales del día (umbral de la [etapa 1](entregables/4-plan-de-desarrollo.md)) | Informe de conciliación, contra la marca de avance del planner                                         |
+| Violaciones de I1                                                      | 0                                                                                                      | Ninguna llamada simultánea vista por la API                                                            |
+| Atraso del planner                                                     | ≤ 2 slots (unos 2 minutos)                                                                             | Último slot vencido menos la marca de avance (`planning.lag_slots`)                                    |
+| Mensajes en la DLQ (la cola donde SQS deja lo que no se pudo procesar) | 0 al cierre del día                                                                                    | Métrica de la cola                                                                                     |
+| Llamadas que empiezan después del cierre                               | 0                                                                                                      | Hora de inicio de cada intento contra el cierre                                                        |
 
-Un día sin registros esperados no tiene tasa de finalización: el informe dice "n/a", no 100 %.
+Un día sin registros esperados no tiene tasa de finalización: el informe dice "n/a" y no 100 %.
+
+El objetivo de faltantes se divide en dos porque la tabla recibe altas durante el día (supuesto
+S13). Un registro dado de alta después de que pasó su slot aparece sin ejecución ese día, y eso no
+es una pérdida. Sin una fecha de alta en la tabla de origen no se lo puede separar de un mensaje
+perdido, así que el umbral de "planificados sin procesar" se fija con el ritmo de altas medido en
+la [etapa 1](entregables/4-plan-de-desarrollo.md). Si la tabla tiene esa fecha, la conciliación puede excluirlos (pregunta abierta de la
+[sección 3](#3-supuestos-y-preguntas-abiertas)).
 
 ### Fuera de alcance
 
-Exponer los resultados a otros sistemas, consultas a pedido fuera del ciclo diario, y la
+Exponer los resultados a otros sistemas, consultas a request fuera del ciclo diario, y la
 coordinación con otros consumidores de la misma API.
 
 ## 3. Supuestos y preguntas abiertas
 
-El enunciado deja varias cosas sin decir. Cada supuesto tiene al lado qué cambia si resulta falso.
-Son las preguntas que haría antes de construir.
+El enunciado deja varias cosas sin decir. Cada supuesto tiene al lado qué cambia si resulta falso
+y, cuando corresponde, la pregunta para el equipo que lo puede confirmar.
 
-| #   | Supuesto                                                                                                     | Si es falso                                                                                                                         |
-| --- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| S1  | "Evitar concurrencia" es un límite duro de **una** llamada en vuelo por proveedor, no un límite de tasa.     | Si un proveedor admite k llamadas, se le dan k carriles (no construido; sección 14).                                                |
-| S2  | Repetir una consulta es inocuo, o la API respeta `Idempotency-Key`.                                          | Habría que pasar a "como mucho una vez" y aceptar consultas perdidas ([ADR 0002](adr/0002-la-ejecucion-es-la-fuente-de-verdad.md)). |
-| S3  | "Dos lambdas" significa dos funciones encadenadas detrás de un endpoint HTTP.                                | Solo cambia el valor del enfriamiento tras un timeout.                                                                              |
-| S4  | "Diaria" es un día de 24 horas con una hora de inicio única para todo el despliegue.                         | Con un cierre por país hace falta un calendario por proveedor.                                                                      |
-| S5  | Lo que no terminó en el día no se arrastra al siguiente.                                                     | Cambia la regla de vencimiento y aparece un atraso sin techo.                                                                       |
-| S6  | La tabla es relacional, se puede leer directo y se le puede **agregar un índice**.                           | Réplica de lectura o copia propia del catálogo; el resto no cambia.                                                                 |
-| S7  | La tabla cambia durante el día: altas, bajas y cambios de proveedor.                                         | Se podrían quitar tres ramas del worker.                                                                                            |
-| S8  | Los códigos HTTP de la API siguen su significado estándar.                                                   | Se ajusta la tabla de clasificación, que es una sola función.                                                                       |
-| S9  | La cantidad de proveedores y su reparto **no se conocen**. Se trabajó con 50 proveedores y reparto desigual. | Ver sección 10: es el dato que más cambia el resultado.                                                                             |
-| S10 | Las respuestas pesan del orden de 1 KB y pueden contener datos personales.                                   | Cambian el almacenamiento y la retención.                                                                                           |
+### Sobre la API interna
+
+| #   | Supuesto                                                                                                                                               | Si es falso                                                                                                                                                                                                                                                                                                                                                                       | Pregunta para el equipo de la API                                                             |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| S1  | "Evitar concurrencia" es un límite duro de **una** llamada in-flight por proveedor. No es un límite de tasa.                                           | Si un proveedor admite k llamadas, se le dan k carriles (no construido; [sección 7](#7-límites-conocidos-y-lo-que-no-está-construido)).                                                                                                                                                                                                                                           | ¿Cuántas llamadas simultáneas tolera cada proveedor?                                          |
+| S2  | Repetir una consulta es inocuo, o la API respeta `Idempotency-Key`.                                                                                    | Habría que pasar a "como mucho una vez" y aceptar consultas perdidas ([ADR 0002](adr/0002-la-ejecucion-es-la-fuente-de-verdad.md)).                                                                                                                                                                                                                                               | ¿Qué hace la API con una `Idempotency-Key` repetida: devuelve la respuesta guardada o un 409? |
+| S3  | La API es **síncrona**: la respuesta llega cuando el proveedor ya contestó.                                                                            | Si la primera lambda responde 202 o invoca a la segunda de forma asíncrona, soltar el lease al recibir la respuesta deja al proveedor ocupado, y en ese momento no hay resultado que guardar. Habría que agregar una consulta de estado o un callback para el resultado, y mantener al proveedor enfriado un tiempo fijo después de cada 202.                                     | ¿La respuesta trae el resultado del proveedor o solo la aceptación del request?               |
+| S4  | Delante de las lambdas hay un endpoint HTTP cuyo timeout de integración conocemos.                                                                     | Con API Gateway el corte llega como 504 antes que nuestro timeout (29 s por defecto en una API REST, 30 s como máximo en una API HTTP) mientras las lambdas siguen trabajando. Por eso 502 y 504 se tratan como resultado desconocido, con cooldown ([sección 4.3 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#43-qué-se-reintenta-y-qué-no)). | ¿Qué hay delante: API Gateway, Function URL o ALB? ¿Con qué timeout?                          |
+| S5  | Las lambdas de la API tienen un timeout conocido, menor o igual que `DOWNSTREAM_MAX_DURATION_MS`.                                                      | El cooldown termina antes de que la llamada anterior termine del otro lado y puede haber dos in-flight. Hay que subir `DOWNSTREAM_MAX_DURATION_MS` a ese valor; el máximo de Lambda es 1.800 s.                                                                                                                                                                                   | ¿Qué timeout tienen las dos lambdas? ¿La segunda es la que llama al proveedor?                |
+| S6  | Los códigos HTTP de la API siguen su significado estándar.                                                                                             | Se ajusta la tabla de clasificación, que es una sola función.                                                                                                                                                                                                                                                                                                                     | ¿Qué códigos devuelve y cuándo manda `Retry-After`?                                           |
+| S7  | La consulta es un `POST` al `endpoint` del registro con el `body` tal cual está guardado.                                                              | Si el método depende del registro, hace falta una columna más en la tabla o una regla por proveedor. El cliente HTTP es el único lugar que cambia.                                                                                                                                                                                                                                | ¿Todas las consultas son `POST`?                                                              |
+| S8  | El despachador se autentica ante la API con su identidad de AWS ([sección 6.3](#63-seguridad)). Hoy el prototipo no firma ni manda token.              | Si la API exige otro mecanismo (token de servicio, mTLS), cambia el cliente HTTP y el secreto que lee el worker.                                                                                                                                                                                                                                                                  | ¿Cómo autentica la API a quien la llama? ¿Acepta IAM con SigV4?                               |
+| S9  | Nadie más llama a la API para el mismo proveedor, o quien lo hace coordina con nosotros.                                                               | El lease cubre solo a este sistema. Con otro consumidor, la exclusión necesita un candado del lado de la API.                                                                                                                                                                                                                                                                     | ¿Quién más llama a esa API?                                                                   |
+| S10 | La latencia media de 0,8 s es un valor de trabajo. No sale de ninguna medición; se eligió como orden de magnitud para una API que ejecuta dos lambdas. | Todas las cuentas de capacidad ([sección 5](#5-capacidad-y-escala)) escalan con la latencia. Se mide por proveedor en la [etapa 1](entregables/4-plan-de-desarrollo.md).                                                                                                                                                                                                          | ¿Hay métricas de duración por proveedor?                                                      |
+
+### Sobre la tabla de registros
+
+| #   | Supuesto                                                                                                                                  | Si es falso                                                                                                                                                                                                           |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S11 | La tabla es relacional, se puede leer directo y se le puede **agregar un índice**.                                                        | Réplica de lectura o copia propia del catálogo; el resto no cambia.                                                                                                                                                   |
+| S12 | El `id` es único y estable: un registro conserva su `id` toda la vida y un `id` no se reutiliza.                                          | El slot sale del `id`. Si el `id` cambia, el registro cambia de slot y ese día puede no correr o correr dos veces. Si se reutiliza, la ejecución del día de un registro viejo bloquea a uno nuevo.                    |
+| S13 | La tabla cambia durante el día: altas, bajas y cambios de proveedor.                                                                      | Se podrían quitar tres ramas del worker.                                                                                                                                                                              |
+| S14 | Mayúsculas y forma Unicode no distinguen proveedores. El nombre se normaliza al leerlo (espacios en los extremos, forma NFC, minúsculas). | Dos proveedores distintos que solo difieren en mayúsculas compartirían carril, lease y pausa, y perderían velocidad. La salida es una tabla de alias. Separar por error un proveedor en dos rompería F5, que es peor. |
+| S15 | La cantidad de proveedores y su reparto **no se conocen**. Se trabajó con 50 proveedores y reparto desigual (Zipf 1,1).                   | Ver [sección 5](#5-capacidad-y-escala): es el dato que más cambia el resultado.                                                                                                                                       |
+| S16 | Las respuestas pesan del orden de 1 KB y pueden contener datos personales.                                                                | Cambian el almacenamiento y la retención.                                                                                                                                                                             |
+
+### Sobre el día y el resultado
+
+| #   | Supuesto                                                                                                                                                                                                                                                                                                                         | Si es falso                                                                                                                                       |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S17 | "Diaria" es un día de 24 horas con una hora de inicio única para todo el deploy. El valor por defecto es 0 (el día empieza a las 00:00 UTC); los ejemplos usan 180, que es la medianoche de Argentina.                                                                                                                           | Si los proveedores están en husos distintos y cada uno necesita su propio cierre, hace falta un calendario por proveedor.                         |
+| S18 | Se consulta todos los días, también fines de semana y feriados.                                                                                                                                                                                                                                                                  | Hoy el planner corre los siete días. Un calendario de días hábiles es un filtro en el planner y en la conciliación (no construido).               |
+| S19 | Los proveedores atienden las 24 horas. El reparto incluye la madrugada.                                                                                                                                                                                                                                                          | Un proveedor con ventana de mantenimiento recibe llamadas que fallan o se pausan. Si atiende pocas horas, su capacidad diaria baja en proporción. |
+| S20 | Lo que no terminó en el día no se arrastra al siguiente.                                                                                                                                                                                                                                                                         | Cambia la regla de vencimiento y aparece un atraso sin techo.                                                                                     |
+| S21 | "Resultado" es la última respuesta final de la API: el código y el cuerpo de un 2xx, o de un 4xx que termina en `failed`. Un resultado retryable no guarda cuerpo. Lo lee el equipo que opera el sistema, con una consulta a la base, y se guarda mientras dure la retención (decisión pendiente, [sección 6.3](#63-seguridad)). | Si otro sistema necesita leer los resultados, hace falta una interfaz de salida, que hoy está fuera de alcance.                                   |
 
 Preguntas sin respuesta que bloquean la salida a producción: cuántos proveedores hay y cuántos
-registros tiene cada uno; la latencia real por proveedor; el timeout configurado en las lambdas
-de la API; cuánto tiempo hay que conservar los resultados; quién más llama a esa API.
+registros tiene cada uno; la latencia real por proveedor; las preguntas de la tabla de la API;
+si la tabla de origen tiene fecha de alta; cuánto tiempo hay que conservar los resultados.
 
-### La API interna: lo que no se sabe y por qué importa igual
+### Por qué importan las dos lambdas
 
 El enunciado dice solo que la API "ejecuta dos lambdas" y que todo está en la misma región y
-cuenta. No dice qué hacen ni cuánto tardan. Aun así, el dato condiciona el diseño en tres puntos:
-
-| Consecuencia                                                                                                                                                                                                                    | Qué se hizo                                                                                                                                                                                                       |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Cupo de concurrencia compartido.** Lambda permite 1.000 ejecuciones simultáneas por región y cuenta, entre todas las funciones. Cada llamada nuestra ocupa dos.                                                               | Workers en Fargate, que no usan ese cupo ([ADR 0010](adr/0010-workers-en-fargate-planificador-en-lambda.md)). Los carriles son además el techo de llamadas simultáneas a la API (sección 10).                     |
-| **Latencia variable.** Dos funciones encadenadas pueden sumar dos arranques en frío.                                                                                                                                            | Los 0,8 s de latencia son un supuesto; se miden en la etapa 1 del plan.                                                                                                                                           |
-| **Nuestro timeout no frena la llamada.** Si el worker corta a los 30 s, las lambdas siguen hasta terminar o hasta su propio timeout (hasta 15 minutos). Si la segunda es la que llama al proveedor, el proveedor sigue ocupado. | Enfriamiento del proveedor hasta `inicio de la llamada + DOWNSTREAM_MAX_DURATION_MS` ([ADR 0004](adr/0004-exclusion-por-proveedor-grupo-fifo-mas-lease.md)). Su valor correcto es el timeout real de las lambdas. |
-
-Preguntas para el equipo que opera la API:
-
-- ¿Qué timeout tienen las dos lambdas? Fija `DOWNSTREAM_MAX_DURATION_MS`.
-- ¿La segunda lambda es la que llama al proveedor? Confirma por qué importa no superponer
-  llamadas.
-- ¿Respetan `Idempotency-Key`? Es el supuesto S2.
-- ¿Tienen concurrencia reservada? Si la tienen, nuestro tráfico no le quita cupo a otras funciones
-  de la cuenta ni al revés.
-
-## 4. Entidades
-
-| Entidad             | Qué es                                                                                                | Identidad              |
-| ------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------- |
-| Registro            | Fila de la tabla de origen. No es nuestra; solo se le agrega un índice.                               | `id`                   |
-| Fecha operativa     | Día de 24 horas exactas que empieza a una hora configurable sobre UTC.                                | `'YYYY-MM-DD'`         |
-| Slot                | Minuto del día operativo, de 0 a 1.439. Cada registro tiene uno fijo.                                 | `hash(id) mod 1440`    |
-| **Ejecución**       | La consulta de un registro en una fecha. Guarda intentos, estado y resultado. Es la fuente de verdad. | `(registro, fecha)`    |
-| Intento             | Una llamada a la API dentro de una ejecución.                                                         | número, desde 1        |
-| Mensaje             | Permiso para empezar un intento: `{ registro, proveedor, fecha, intento }`. No es estado.             | clave de deduplicación |
-| Lease               | Permiso exclusivo y con vencimiento para llamar a un proveedor.                                       | proveedor              |
-| Salud del proveedor | Cortacircuito y pausas de un proveedor.                                                               | proveedor              |
-
-Estados de una ejecución:
-
-```mermaid
-stateDiagram-v2
-  [*] --> in_progress: empieza el intento 1
-  [*] --> retry_scheduled: proveedor pausado (se estaciona)
-  [*] --> expired: el mensaje llegó después del cierre
-  retry_scheduled --> in_progress: empieza el intento siguiente
-  retry_scheduled --> expired: cierre del día
-  in_progress --> succeeded: respuesta 2xx
-  in_progress --> failed: error no reintentable
-  in_progress --> retry_scheduled: error reintentable, quedan intentos y tiempo
-  in_progress --> exhausted: error reintentable, sin intentos
-  in_progress --> expired: error reintentable, sin tiempo
-  in_progress --> cancelled: el registro ya no existe
-  retry_scheduled --> cancelled: el registro ya no existe
-  succeeded --> [*]
-  failed --> [*]
-  exhausted --> [*]
-  expired --> [*]
-  cancelled --> [*]
-```
-
-Un estado terminal no se reabre. Seis invariantes definen "correcto" y cada uno tiene tests que
-fallan si se rompe (tabla completa en el [README](../README.md#invariants)):
-
-| #   | Invariante                                                                              |
-| --- | --------------------------------------------------------------------------------------- |
-| I1  | Nunca hay dos llamadas en vuelo al mismo proveedor.                                     |
-| I2  | Como mucho una ejecución por registro y fecha, con un solo resultado terminal.          |
-| I3  | El intento N empieza solo si terminaron los anteriores; nunca más de `MAX_ATTEMPTS`.    |
-| I4  | Ninguna llamada empieza después del cierre de su día.                                   |
-| I5  | Nada se pierde en silencio: termina en un estado terminal o la conciliación lo informa. |
-| I6  | Procesar dos veces cualquier mensaje o tick no cambia el resultado.                     |
-
-## 5. Arquitectura
-
-### 5.1 Diagrama
-
-```mermaid
-flowchart LR
-  subgraph existente["Ya existe (no es de este sistema)"]
-    SRC[("Tabla de origen<br/>id, proveedor, endpoint, body")]
-    API["API interna<br/>dos lambdas"]
-  end
-
-  SCH["EventBridge Scheduler<br/>cada minuto y al cierre del día"]
-
-  subgraph lambda["AWS Lambda"]
-    PLAN["Planificador<br/>concurrencia reservada 1"]
-    RECON["Conciliación diaria"]
-  end
-
-  Q[["SQS FIFO<br/>grupo = proveedor"]]
-  DLQ[["Cola de descartados"]]
-
-  subgraph ecs["ECS Fargate, 2 zonas"]
-    W["Workers<br/>2 tareas o más"]
-    OPS["API de operaciones"]
-  end
-
-  DB[("RDS PostgreSQL Multi-AZ<br/>ejecuciones, leases,<br/>salud, marca del planificador")]
-  S3[("S3<br/>respuestas grandes")]
-  CW["CloudWatch<br/>logs, métricas, alarmas"]
-
-  SCH --> PLAN
-  SCH --> RECON
-  PLAN -- "1 lee el slot del minuto" --> SRC
-  PLAN -- "2 encola el intento 1" --> Q
-  PLAN -- "reintentos vencidos" --> DB
-  Q -- "3 un mensaje por proveedor a la vez" --> W
-  W -- "4 lee endpoint y body" --> SRC
-  W -- "5 toma el lease y guarda el intento" --> DB
-  W -- "6 POST" --> API
-  W -- "7 guarda el resultado y suelta el lease" --> DB
-  W -. "si no entra en línea" .-> S3
-  Q -. "tras 10 recepciones" .-> DLQ
-  RECON -- "compara catálogo y ejecuciones" --> DB
-  RECON --> SRC
-  OPS --> DB
-  W -.-> CW
-  PLAN -.-> CW
-```
-
-### 5.2 Componentes
-
-| Componente            | Responsabilidad                                                                                             | En Docker hoy                       | Propuesto en AWS                          | ADR                                                                                                                              |
-| --------------------- | ----------------------------------------------------------------------------------------------------------- | ----------------------------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Planificador          | Cada tick: encola los slots vencidos, reencola reintentos, recupera intentos trabados. No crea ejecuciones. | Proceso, cada 15 s (2 s en la demo) | Lambda + EventBridge Scheduler, cada 60 s | [0003](adr/0003-slots-por-hash-y-planificacion-justo-a-tiempo.md), [0010](adr/0010-workers-en-fargate-planificador-en-lambda.md) |
-| Cola                  | Entrega al menos una vez; un mensaje por proveedor a la vez; reentrega si el worker muere.                  | ElasticMQ                           | SQS FIFO                                  | [0009](adr/0009-cola-sqs-fifo-con-un-grupo-por-proveedor.md)                                                                     |
-| Workers               | Deciden qué hacer con cada mensaje, llaman a la API, clasifican el resultado y lo guardan.                  | 2 contenedores                      | ECS Fargate                               | [0004](adr/0004-exclusion-por-proveedor-grupo-fifo-mas-lease.md), [0010](adr/0010-workers-en-fargate-planificador-en-lambda.md)  |
-| Almacén de estado     | Ejecuciones, leases, salud de proveedores, marca del planificador. Escrituras condicionales.                | Postgres 17                         | RDS PostgreSQL Multi-AZ                   | [0011](adr/0011-estado-en-postgresql-gestionado.md)                                                                              |
-| Almacén de respuestas | Respuestas que superan `MAX_INLINE_RESPONSE_BYTES`.                                                         | Tabla en Postgres                   | S3 (adaptador por escribir)               | [0011](adr/0011-estado-en-postgresql-gestionado.md)                                                                              |
-| Conciliación          | Cierra el día: vence lo abierto, detecta registros sin ejecución, arma el informe.                          | CLI y API                           | Lambda agendada                           | [0007](adr/0007-dia-operativo-con-vencimiento-y-conciliacion.md)                                                                 |
-| API de operaciones    | Informe del día, estado de una ejecución, salud de un proveedor, pausar y reanudar.                         | Contenedor                          | ECS Fargate, balanceador interno          | [0012](adr/0012-api-de-operaciones-interna-con-un-token.md)                                                                      |
-
-Cada componente responde tres preguntas: qué lo dispara, qué pasa si corre dos veces y qué pasa
-si muere a mitad de camino.
-
-| Componente               | Qué lo dispara                      | Si corre dos veces                                                          | Si muere a mitad                                                                                    |
-| ------------------------ | ----------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Planificador             | El reloj, cada minuto               | La marca avanza con escritura condicional; la cola deduplica lo ya encolado | La marca no avanzó: el tick siguiente repite el slot y la deduplicación absorbe lo que había salido |
-| Bomba de reintentos      | Cada tick del planificador          | Encola dos veces el mismo intento; el worker descarta el segundo            | Encoló sin marcar: el próximo tick vuelve a encolar. Nunca marca sin encolar                        |
-| Recuperación de trabados | Cada tick del planificador          | El guardado por versión deja pasar a uno solo                               | Lo que no llegó a guardar se vuelve a encontrar en el tick siguiente                                |
-| Worker                   | Un mensaje de la cola               | El segundo encuentra la ejecución avanzada y confirma sin llamar            | El mensaje vuelve tras la visibilidad; un intento abierto se cierra como interrumpido               |
-| Conciliación             | El reloj, una vez por día, o a mano | Vencer lo ya vencido no cambia nada; el informe sale igual                  | Lo vencido queda vencido; se vuelve a correr                                                        |
-| API de operaciones       | Una persona                         | Pausar o reanudar dos veces deja el mismo estado                            | Nada a medias: cada operación es una escritura                                                      |
-
-Todo lo que depende de un servicio está detrás de un puerto
-([ADR 0001](adr/0001-capacidades-hexagonales-y-servicios-detras-de-puertos.md)). Los mismos casos
-de uso corren en memoria, en Docker y en los handlers de Lambda, y cada adaptador pasa la misma
-suite de contrato que su par en memoria.
-
-### 5.3 Interfaces
-
-No hay API de negocio: el sistema lo dispara el reloj. Las interfaces son tres.
-
-**Hacia la API interna.** `POST <endpoint del registro>` con el `body` tal cual está guardado,
-byte por byte. Además de `Content-Type` y `Accept`, lleva cuatro encabezados propios:
-`Idempotency-Key` (registro y fecha, igual en todos los intentos), `X-Provider`, `X-Attempt` y
-`X-Correlation-Id` (repite el `Idempotency-Key`). El `endpoint` se resuelve contra una
-URL base y se rechaza cualquier otro origen; no se siguen redirecciones.
-
-**Mensaje en la cola.** `{ recordId, provider, businessDate, attempt }`. Grupo: el proveedor.
-
-**API de operaciones**, con token y solo en red interna:
-
-| Ruta                                  | Para qué                                  |
-| ------------------------------------- | ----------------------------------------- |
-| `GET /v1/reports/:date`               | Resumen del día por estado. Solo lectura. |
-| `POST /v1/reports/:date/reconcile`    | Conciliación completa.                    |
-| `GET /v1/executions/:date/:recordId`  | Una ejecución con sus intentos.           |
-| `GET /v1/providers/:provider`         | Salud de un proveedor.                    |
-| `POST /v1/providers/:provider/pause`  | Pausa manual, hasta una semana.           |
-| `POST /v1/providers/:provider/resume` | Levanta la pausa.                         |
-
-## 6. Flujos
-
-### 6.1 Una consulta que sale bien
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant P as Planificador
-  participant C as Tabla de origen
-  participant Q as SQS FIFO
-  participant W as Worker
-  participant D as Almacén de estado
-  participant A as API interna
-
-  P->>C: registros del slot de este minuto
-  P->>Q: un mensaje por registro, intento 1, grupo = proveedor
-  P->>D: avanza la marca del planificador (condicional)
-  Q->>W: entrega el mensaje y bloquea el grupo
-  W->>D: busca la ejecución (no existe todavía)
-  W->>C: lee endpoint y body
-  W->>D: lee la salud del proveedor y toma el lease
-  W->>D: guarda la ejecución con el intento 1 en curso
-  W->>A: POST con Idempotency-Key
-  A-->>W: 200 y la respuesta
-  W->>D: guarda el resultado sobre la versión leída
-  W->>D: actualiza la salud y suelta el lease
-  W->>Q: borra el mensaje y libera el grupo
-```
-
-El planificador no escribe ejecuciones. La ejecución nace en el paso 8, cuando el worker ya
-tiene el lease. Así no existe una escritura doble (cola y base) que pueda quedar a medias.
-
-### 6.2 Un error reintentable
-
-```mermaid
-sequenceDiagram
-  autonumber
-  participant Q as SQS FIFO
-  participant W as Worker
-  participant D as Almacén de estado
-  participant A as API interna
-  participant P as Planificador
-
-  W->>A: POST (intento 1)
-  A-->>W: 500
-  W->>D: guarda retry_scheduled con la hora del próximo intento
-  W->>Q: borra el mensaje (el proveedor sigue con otros registros)
-  Note over D: la espera vive en la ejecución, no en la cola
-  P->>D: lista reintentos vencidos
-  P->>Q: encola el intento 2
-  P->>D: marca el reintento como encolado
-  Q->>W: entrega el intento 2
-```
-
-SQS FIFO no admite demora por mensaje, y dejar el mensaje invisible frenaría a todos los
-registros del proveedor. Por eso el backoff se guarda en la ejecución
-([ADR 0005](adr/0005-el-backoff-vive-en-la-ejecucion.md)). El paso 6 va antes que el 7 a
-propósito: si el planificador muere entre los dos, el reintento se duplica, nunca se pierde.
-
-### 6.3 Qué decide el worker con cada mensaje
-
-```mermaid
-flowchart TD
-  M["Llega un mensaje"] --> T{"¿La ejecución ya terminó?"}
-  T -- sí --> ACK1["Confirmar: es un duplicado"]
-  T -- no --> V{"¿Pasó el cierre del día?"}
-  V -- sí --> EXP["Vencer la ejecución y confirmar"]
-  V -- no --> R{"¿El registro existe?"}
-  R -- no --> CAN["Cancelar y confirmar"]
-  R -- "cambió de proveedor" --> RUT["Reencolar con el proveedor correcto"]
-  R -- sí --> N{"¿El intento del mensaje es el que sigue?"}
-  N -- "es más viejo" --> ACK2["Confirmar: mensaje viejo"]
-  N -- "ya empezó: reentrega" --> L{"¿Su lease sigue vigente?"}
-  L -- sí --> H1["Retener: la llamada sigue en curso"]
-  L -- no --> REC["Cerrar el intento como interrumpido y reintentar"]
-  N -- sí --> PA{"¿Proveedor pausado?"}
-  PA -- "sí, pocas retenciones" --> H2["Retener: frena a todo el proveedor"]
-  PA -- "sí, muchas retenciones" --> PK["Estacionar sin gastar un intento"]
-  PA -- no --> LE{"¿Se obtuvo el lease?"}
-  LE -- no --> H3["Retener unos segundos"]
-  LE -- sí --> CALL["Guardar el intento, revisar el cierre otra vez y llamar"]
-```
-
-Cada rama tiene su test en
-[process-execution.spec.ts](../src/dispatch/application/use-cases/process-execution.spec.ts),
-salvo el último control del cierre, justo antes de enviar, que se prueba en
-[invariants-regressions.spec.ts](../test/unit/invariants-regressions.spec.ts).
-
-## 7. Decisiones
-
-Cada fila resume un ADR. Del 0001 al 0008 y el 0012 están implementados; del 0009 al 0011 son
-la recomendación para AWS.
-
-| Decisión                                                                                                   | Por qué                                                                                                | Lo que se descartó                                                                     |
-| ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
-| [0001](adr/0001-capacidades-hexagonales-y-servicios-detras-de-puertos.md) Lógica separada de los servicios | La concurrencia tiene que poder probarse y simularse sin nube.                                         | Handlers con el SDK directo; orquestar con Step Functions.                             |
-| [0002](adr/0002-la-ejecucion-es-la-fuente-de-verdad.md) La ejecución es la fuente de verdad                | No se puede garantizar "exactamente una llamada"; sí "un solo resultado" con operaciones idempotentes. | Confirmar antes de llamar; outbox con 1M de inserciones previas.                       |
-| [0003](adr/0003-slots-por-hash-y-planificacion-justo-a-tiempo.md) Slots por hash, justo a tiempo           | Carga pareja y cola siempre corta; a la tabla ajena solo se le agrega un índice.                       | Encolar todo al inicio; un schedule por registro; Distributed Map.                     |
-| [0004](adr/0004-exclusion-por-proveedor-grupo-fifo-mas-lease.md) Dos barreras de exclusión                 | El grupo FIFO falla cuando vence la visibilidad o la API sigue trabajando tras un timeout.             | Solo FIFO; solo candado; una cola por proveedor.                                       |
-| [0005](adr/0005-el-backoff-vive-en-la-ejecucion.md) Backoff en la ejecución                                | FIFO no demora por mensaje, y esperar en la cola frena a todo el proveedor.                            | Visibilidad como backoff; cola de demora; `maxReceiveCount` como política.             |
-| [0006](adr/0006-clasificacion-de-errores-con-alcance.md) Errores con alcance                               | Un `429` o un `401` hablan del proveedor, no del registro.                                             | "5xx sí, 4xx no"; clasificar en el cliente HTTP.                                       |
-| [0007](adr/0007-dia-operativo-con-vencimiento-y-conciliacion.md) Día con vencimiento y conciliación        | El atraso no puede acumularse de un día al otro, y lo perdido tiene que verse.                         | Arrastrar pendientes; ventana móvil; reintentar sin límite.                            |
-| [0008](adr/0008-suites-de-contrato-y-simulador-determinista.md) Simulador y contratos                      | Los errores de concurrencia no aparecen en tests de ejemplo.                                           | Solo tests unitarios; solo pruebas contra servicios emulados.                          |
-| [0009](adr/0009-cola-sqs-fifo-con-un-grupo-por-proveedor.md) SQS FIFO _(propuesto)_                        | La exclusión por grupo la da el servicio.                                                              | SQS estándar; Kinesis; la base como cola.                                              |
-| [0010](adr/0010-workers-en-fargate-planificador-en-lambda.md) Workers en Fargate _(propuesto)_             | Carga constante que pasa el tiempo esperando: Lambda cobra esa espera y comparte cupo con la API.      | Todo en Lambda; todo en Fargate.                                                       |
-| [0011](adr/0011-estado-en-postgresql-gestionado.md) PostgreSQL gestionado _(propuesto)_                    | Es el motor sobre el que está probado todo; la conciliación es SQL.                                    | DynamoDB + S3; Aurora Serverless v2.                                                   |
-| [0012](adr/0012-api-de-operaciones-interna-con-un-token.md) API de operaciones interna                     | Operar sin tocar la base; dos rutas cambian el comportamiento y una devuelve datos de clientes.        | Operar con CLI y SQL; identidad por persona; API Gateway; envoltorio `{ data, meta }`. |
-
-## 8. Los cuatro puntos que más se discuten
-
-### 8.1 Por qué el grupo FIFO no alcanza
-
-SQS FIFO no entrega otro mensaje de un grupo mientras haya uno en vuelo. Parece suficiente y no
-lo es en dos casos concretos:
-
-- **Vence la visibilidad.** Si el worker tarda más que el timeout de visibilidad, la cola
-  reentrega el mensaje a otro worker mientras la primera llamada sigue en curso.
-- **La API sigue trabajando.** Nuestro timeout corta la conexión, pero las lambdas del otro lado
-  pueden seguir ejecutando. Si se manda la consulta siguiente, hay dos en vuelo aunque de nuestro
-  lado haya una sola.
-
-La respuesta son tres medidas:
-
-```
-|--- llamada: hasta 30 s ---|
-|--- lease del proveedor: 45 s -----------|
-|--- visibilidad del mensaje: 180 s -----------------------------------------|
-```
-
-1. Un **lease** por proveedor en el almacén, con vencimiento mayor que el timeout de la llamada.
-   La configuración se valida al arrancar y el proceso no levanta si la regla no se cumple.
-2. Ante una **reentrega** de un intento ya empezado, el worker mira el lease del proveedor que
-   ese intento estaba llamando. Si sigue vigente, espera; si venció, cierra el intento como
-   interrumpido.
-3. Tras un **timeout**, el proveedor queda bloqueado hasta que la llamada anterior tuvo tiempo de
-   terminar del otro lado.
-
-**Límite conocido.** Un lease no es un candado perfecto: si un worker se congela más que el
-margen (15 s) después de tomarlo y antes de enviar, puede llamar con el lease vencido. La
-solución completa es un _fencing token_ que valide la API, y la API no lo hace. Está reproducido
-como escenario: `pnpm simulate -- --preset known-limit-freeze`.
-
-### 8.2 Por qué no se encola todo al empezar el día
-
-Sería lo más simple y falla por tres motivos:
-
-- **No reparte.** Los proveedores chicos terminarían en minutos.
-- **SQS FIFO solo examina los primeros 120.000 mensajes** para decidir qué grupos puede entregar.
-  Con el día entero en la cola, el atraso de un proveedor grande deja sin servicio a los demás.
-- **Una falla del planificador sería de todo o nada.**
-
-En cambio, el planificador encola por minuto y guarda una marca. Si se cae, retoma desde la
-marca. Si corre dos veces, una de las dos pierde la escritura condicional y se detiene; lo que
-ya había encolado lo descarta la deduplicación de la cola.
-
-### 8.3 Qué se reintenta y qué no
-
-| Resultado                                         | Clase           | Alcance   | Efecto                                                     |
-| ------------------------------------------------- | --------------- | --------- | ---------------------------------------------------------- |
-| 2xx                                               | éxito           | —         | Cierra el cortacircuito.                                   |
-| 400, 404, 409, 422 y demás 4xx; 3xx               | no reintentable | registro  | La ejecución termina `failed`.                             |
-| 401, 403                                          | reintentable    | proveedor | Pausa al proveedor. No marca como fallida a toda la tabla. |
-| 429, 503                                          | reintentable    | proveedor | Pausa respetando `Retry-After`.                            |
-| 408, 425, 500, 502, 504, error de red             | reintentable    | registro  | Cuenta para el cortacircuito.                              |
-| Timeout                                           | reintentable    | registro  | Cuenta para el cortacircuito y enfría al proveedor.        |
-| Respuesta 2xx demasiado grande; endpoint inválido | no reintentable | registro  | Reintentar daría lo mismo.                                 |
-
-Hasta 5 intentos, con espera aleatoria entre 0 y `30 s × 2^(intento−1)` (mínimo 5 s, máximo
-30 minutos), nunca antes de que termine la pausa del proveedor y nunca después del cierre del
-día. Cinco fallas seguidas abren el cortacircuito del proveedor; el tiempo de apertura se
-duplica hasta 30 minutos. Mientras el proveedor está pausado **no se gastan intentos** de ningún
-registro.
-
-### 8.4 Cómo se sabe que no se perdió nada
-
-Un mensaje que nunca se encoló no deja rastro en la cola ni en la base. Por eso al cierre del
-día la conciliación recorre el catálogo y lo compara con las ejecuciones:
-
-- lo que quedó abierto pasa a `expired`;
-- un registro sin ejecución cuenta como **faltante**, con una muestra de ids;
-- el informe da totales por estado y por proveedor.
-
-Con 1.000.000 de registros y 999.000 ejecuciones, la conciliación tardó 11 segundos en local y
-encontró los 1.000 faltantes.
-
-## 9. Casos borde y fallas
+cuenta. Aun así, el dato condiciona el diseño en tres puntos:
+
+| Consecuencia                                                                                                                                                                                                                                              | Qué se hizo                                                                                                                                                                                                            |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Quota de concurrencia compartida.** Lambda permite 1.000 ejecuciones simultáneas por región y cuenta por defecto, entre todas las funciones. Si cada llamada ejecuta las dos lambdas, ocupa dos.                                                        | Workers en Fargate, que no usan esa quota ([ADR 0010](adr/0010-workers-en-fargate-planificador-en-lambda.md)). Los carriles son además el techo de llamadas simultáneas a la API ([sección 5](#5-capacidad-y-escala)). |
+| **Latencia variable.** Cada lambda puede tener un arranque en frío.                                                                                                                                                                                       | Los 0,8 s de latencia son un supuesto (S10); se miden en la etapa 1 del [plan](entregables/4-plan-de-desarrollo.md).                                                                                                   |
+| **Nuestro timeout no frena la llamada.** Si el worker corta a los 30 s, o la API responde 502 o 504, una lambda sigue hasta terminar o hasta su propio timeout (hasta 1.800 s). Si esa lambda está hablando con el proveedor, el proveedor sigue ocupado. | Cooldown del proveedor hasta `inicio de la llamada + DOWNSTREAM_MAX_DURATION_MS` ([ADR 0004](adr/0004-exclusion-por-proveedor-grupo-fifo-mas-lease.md)). Su valor correcto es el timeout real de las lambdas.          |
+
+## 4. Casos borde y fallas
 
 "Probado" indica dónde hay un test que cubre la fila: U = unitario, S = simulador, I =
 integración, E = punta a punta.
 
 ### Fallas del propio sistema
 
-| Qué pasa                                                 | Qué hace el sistema                                                                                                            | Probado |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| El worker muere antes o durante la llamada               | El mensaje vuelve; con el lease vencido, el intento se cierra como interrumpido y se reintenta. Gasta un intento.              | U, S    |
-| El worker muere después de guardar, antes de confirmar   | El mensaje vuelve, la ejecución ya es terminal, se confirma sin llamar.                                                        | U, S    |
-| El mensaje se reentrega con la llamada todavía en curso  | El lease sigue vigente: se retiene. No hay segunda llamada.                                                                    | U, S    |
-| El mismo mensaje llega dos veces                         | El segundo encuentra la ejecución avanzada y se descarta.                                                                      | U, S    |
-| El planificador se dispara dos veces o hay dos corriendo | La marca avanza con escritura condicional; el que pierde termina sin error.                                                    | U, S    |
-| El planificador está caído una hora                      | Al volver planifica los slots atrasados y el atraso se absorbe.                                                                | U, S    |
-| El planificador está caído durante el cambio de día      | Los slots del día anterior que quedaron sin planificar se informan como faltantes. No se recuperan.                            | U       |
-| Otro proceso guardó la ejecución primero                 | El guardado devuelve `stale`. Antes de llamar: se suelta el lease y se retiene. Después: el resultado se descarta y se cuenta. | U, I    |
-| Despliegue a mitad del día                               | Con SIGTERM el worker deja de recibir y termina lo que tiene en vuelo.                                                         | U       |
-| Un worker se congela con el lease tomado                 | Límite conocido de I1 (sección 8.1).                                                                                           | S       |
+| Qué pasa                                                | Qué hace el sistema                                                                                                                                                                                                                                                                                                     | Probado |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| El worker muere antes o durante la llamada              | El mensaje vuelve; con el lease vencido, el intento se cierra como interrumpido, el proveedor queda en cooldown hasta 75 s después del inicio del intento y se reintenta. Gasta un intento.                                                                                                                             | U, S    |
+| El worker muere después de guardar, antes del ack       | El mensaje vuelve, la ejecución ya es terminal, se hace ack sin llamar.                                                                                                                                                                                                                                                 | U, S    |
+| Redelivery del mensaje con la llamada todavía en curso  | El lease sigue vigente: se retiene el mensaje (queda invisible en la cola un rato, con `ChangeMessageVisibility`, y eso frena a los demás mensajes del proveedor). No hay segunda llamada ([sección 5.4 del diagrama de arquitectura](entregables/1-diagrama-de-arquitectura.md#54-redelivery-con-un-intento-abierto)). | U, S    |
+| El mismo mensaje llega dos veces                        | El segundo encuentra la ejecución avanzada y se descarta.                                                                                                                                                                                                                                                               | U, S    |
+| El planner se dispara dos veces o hay dos corriendo     | La marca de avance avanza con conditional write; el que pierde termina sin error.                                                                                                                                                                                                                                       | U, S    |
+| El planner está caído una hora                          | Al volver planifica los slots atrasados, como mucho 10 por corrida (`run_limit`), sin saltear ninguno.                                                                                                                                                                                                                  | U, S    |
+| Startup a mitad del día                                 | Igual que una caída desde el inicio del día: a las 14:00 se pone al día en unos 98 minutos, de a 10 slots por corrida.                                                                                                                                                                                                  | U       |
+| Un slot no entra en el presupuesto de una corrida       | La corrida siguiente retoma desde el cursor dentro del slot.                                                                                                                                                                                                                                                            | U       |
+| El planner está caído durante el cambio de día          | Los slots del día anterior que quedaron sin planificar se informan como `missing`. No se recuperan.                                                                                                                                                                                                                     | U       |
+| Otro proceso guardó la ejecución primero                | El guardado devuelve `stale`. Antes de llamar: se suelta el lease y se retiene el mensaje. Después: el resultado se descarta y se cuenta.                                                                                                                                                                               | U, I    |
+| El guardado se come el margen del lease antes de enviar | El intento se cierra como interrumpido sin enviar, se agenda el retry y se hace ack del mensaje (`lease_expiring`).                                                                                                                                                                                                     | U       |
+| Falla al soltar el lease                                | Queda un aviso en el log; se hace ack del mensaje igual y el lease vence solo.                                                                                                                                                                                                                                          | U       |
+| Deploy a mitad del día                                  | Con SIGTERM el worker deja de recibir y termina lo que tiene in-flight.                                                                                                                                                                                                                                                 | U       |
+| Un worker se congela con el lease tomado                | Límite conocido de I1 ([sección 4.1 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#41-por-qué-el-message-group-no-alcanza)).                                                                                                                                                           | S       |
 
 ### Fallas de lo que rodea al sistema
 
-| Qué pasa                                                    | Qué hace el sistema                                                                                                                                                                    | Probado |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| La API devuelve 500, 502 o 504, o no conecta, durante horas | Se abre el cortacircuito del proveedor. Una llamada de prueba por ventana. Los demás proveedores no se enteran. Un 503 pausa igual que un 429.                                         | U, S    |
-| La API pide espera (429 con `Retry-After`)                  | Pausa al proveedor por ese tiempo, con tope de una hora.                                                                                                                               | U, S, E |
-| La API no responde                                          | Timeout a los 30 s, reintento, y enfriamiento del proveedor.                                                                                                                           | U, S, E |
-| Vence la credencial (401)                                   | Pausa al proveedor. Ningún registro queda como fallido por eso.                                                                                                                        | U       |
-| El proveedor sigue pausado al cierre                        | Sus ejecuciones pasan a `expired`, contadas por proveedor.                                                                                                                             | U, S    |
-| Cae el almacén de estado                                    | Sin lease no hay llamada. Los mensajes se reentregan. Tras 10 recepciones (unos 30 minutos) pasan a la cola de descartados y hay que reinyectarlos a mano.                             | parcial |
-| Cae la cola                                                 | El planificador no avanza la marca y reintenta en el tick siguiente.                                                                                                                   | —       |
-| Un mensaje ilegible en la cola                              | Nunca se confirma: vuelve cada 180 s, frena a su proveedor y tras 10 recepciones (unos 30 minutos) pasa a descartados. Solo puede venir de un error nuestro o de una inyección manual. | U       |
+| Qué pasa                                               | Qué hace el sistema                                                                                                                                                                                                                                                               | Probado |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| La API devuelve 500, o no conecta, durante horas       | Se abre el circuit breaker del proveedor (corte tras 5 fallas seguidas). Mientras está abierto deja pasar una llamada de prueba por ventana. Los demás proveedores no se enteran. Un 503 pausa igual que un 429.                                                                  | U, S    |
+| Un gateway delante de la API corta con 504 o 502       | Resultado desconocido: retry y cooldown del proveedor como tras un timeout propio ([sección 5.5 del diagrama de arquitectura](entregables/1-diagrama-de-arquitectura.md#55-timeout-o-504-con-cooldown-del-proveedor)). El mock de la API interna no tiene un perfil de 502 o 504. | U       |
+| La API pide espera (429 con `Retry-After`)             | Pausa al proveedor por ese tiempo, con límite de una hora.                                                                                                                                                                                                                        | U, S, E |
+| La API no responde                                     | Timeout a los 30 s, retry, y cooldown del proveedor.                                                                                                                                                                                                                              | U, S, E |
+| Vence la credencial (401)                              | Pausa al proveedor. Ningún registro queda como fallido por eso.                                                                                                                                                                                                                   | U       |
+| La API responde 409 por una `Idempotency-Key` repetida | Pasa si un intento anterior llegó a la API y su resultado se perdió (el worker murió). Hoy el 409 es non-retryable y la ejecución termina `failed` aunque la consulta haya salido bien. Depende de qué hace la API con la clave repetida (supuesto S2). No resuelto.              | —       |
+| El proveedor sigue pausado al cierre                   | Sus ejecuciones pasan a `expired`, contadas por proveedor.                                                                                                                                                                                                                        | U, S    |
+| Un proveedor tiene más carga de la que entra en el día | Su atraso crece en la cola. En el escenario de referencia llena la ventana de 120.000 mensajes de SQS FIFO y frena a los demás proveedores ([sección 5](#5-capacidad-y-escala)). El admission control no está construido.                                                         | —       |
+| Cae la base                                            | Sin lease no hay llamada. SQS vuelve a entregar los mensajes. Tras 10 receives (unos 30 minutos) pasan a la DLQ y hay que reinyectarlos a mano.                                                                                                                                   | parcial |
+| Cae la cola                                            | El planner no avanza la marca de avance y reintenta en el tick siguiente.                                                                                                                                                                                                         | —       |
+| Un mensaje ilegible en la cola                         | Nunca se hace ack: vuelve cada 180 s, frena a su proveedor y tras 10 receives (unos 30 minutos) pasa a la DLQ. Solo puede venir de un error nuestro o de una inyección manual.                                                                                                    | U       |
 
 ### Datos
 
-| Qué pasa                                                     | Qué hace el sistema                                                                                                                                                                               | Probado |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| Una fila mal cargada (proveedor vacío, sin `body`)           | Se saltea, se cuenta y el día sigue. Aparece en el informe como registro inválido.                                                                                                                | U, I    |
-| Un `endpoint` que apunta a otro host                         | No se llama. `failed`, sin reintentos.                                                                                                                                                            | U, I    |
-| Una respuesta enorme                                         | La lectura tiene tope. Una respuesta 2xx que lo supera termina `failed`, sin reintento; una de error se corta y se clasifica por su código. Si entra pero es grande, va al almacén de respuestas. | U, I    |
-| Un `body` con números grandes o decimales                    | Se envía byte por byte, sin pasar por un parser que redondee.                                                                                                                                     | U, I    |
-| Ids numéricos (`BIGINT`)                                     | La paginación ordena por la columna real, no por su texto.                                                                                                                                        | I       |
-| Se borra un registro durante el día                          | Su ejecución pasa a `cancelled`.                                                                                                                                                                  | U, S    |
-| Un registro cambia de proveedor durante el día               | El mensaje se reencola en el grupo del proveedor nuevo.                                                                                                                                           | U, S    |
-| Se agrega un registro cuyo slot ya pasó                      | Corre desde el día siguiente. Hoy figura como faltante.                                                                                                                                           | —       |
-| Un proveedor tiene más registros de los que entran en el día | Su cola crece y lo que no llegó vence al cierre. Ver sección 10.                                                                                                                                  | S       |
+| Qué pasa                                                             | Qué hace el sistema                                                                                                                                                                                                                                                               | Probado |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| Una fila mal cargada (proveedor vacío, sin `body`)                   | Se saltea, se cuenta y el día sigue. Aparece en el informe como registro inválido.                                                                                                                                                                                                | U, I    |
+| Un `endpoint` que apunta a otro host                                 | No se llama. `failed`, sin retries.                                                                                                                                                                                                                                               | U, I    |
+| Un `endpoint` fuera del prefijo de ruta, con `..` o con un fragmento | No se llama: `invalid_request`, `failed` sin retries, con el motivo (`endpoint outside the base path`, `dot segment in the endpoint path`, `encoded dot, slash or backslash in the endpoint path`, `fragment not allowed`).                                                       | U       |
+| Un `body` de más de 256 KiB, medido en UTF-8                         | La fila cuenta como inválida (`body: too large`): no se planifica y su contenido no se loguea. Si crece después de planificada, el worker la lee como inexistente y cancela la ejecución si ya había una.                                                                         | U       |
+| Una respuesta enorme                                                 | La lectura tiene límite. Una respuesta 2xx que lo supera termina `failed`, sin retry; una de error se corta y se clasifica por su código. Si entra pero es grande, va a S3.                                                                                                       | U, I    |
+| Una respuesta final con un byte nulo                                 | Postgres no admite `\u0000` dentro de `jsonb`. Un cuerpo en línea que lo contiene se guarda partido en `textParts` y se vuelve a unir al leer.                                                                                                                                    | U       |
+| Un `id` con caracteres fuera de Latin-1                              | `Idempotency-Key` y `X-Correlation-Id` codifican con porcentajes lo que no sea ASCII visible, igual que el nombre del proveedor. Si aun así los headers no se pueden armar, `invalid_request` con motivo `invalid request headers`, sin retry y sin tocar la salud del proveedor. | U       |
+| Un `body` con números grandes o decimales                            | Se envía byte por byte, sin pasar por un parser que redondee.                                                                                                                                                                                                                     | U, I    |
+| Ids numéricos (`BIGINT`)                                             | La paginación ordena por la columna real, no por su texto.                                                                                                                                                                                                                        | I       |
+| Mismo proveedor escrito con otras mayúsculas o forma Unicode         | Se normaliza al leer (supuesto S14): sin espacios en los extremos, NFC y minúsculas. Comparten carril, lease, pausa y métricas.                                                                                                                                                   | U       |
+| Se borra un registro durante el día                                  | Su ejecución pasa a `cancelled`.                                                                                                                                                                                                                                                  | U, S    |
+| Un registro cambia de proveedor durante el día                       | Se reencola el mensaje en el message group del proveedor nuevo.                                                                                                                                                                                                                   | U, S    |
+| Se agrega un registro cuyo slot ya pasó                              | Corre desde el día siguiente. Ese día figura como `unprocessed` ([sección 2](#2-requisitos), objetivos operativos).                                                                                                                                                               | U       |
+| Días no hábiles                                                      | Hoy se consulta todos los días (supuesto S18). Un calendario de días hábiles no está construido.                                                                                                                                                                                  | —       |
 
 Las filas marcadas "—" son comportamientos que se deducen del código y no tienen un test
-directo. "Parcial" en la caída del almacén: están probados la reentrega cuando el procesamiento
-falla y el paso a descartados tras las recepciones máximas, pero ningún test hace caer el
-almacén.
+directo. "Parcial" en la caída de la base: están probados la redelivery cuando el procesamiento
+falla y el paso a la DLQ tras el receive count máximo, pero ningún test hace caer la
+base.
 
-## 10. Capacidad y escala
+## 5. Capacidad y escala
 
 ### El techo lo pone el requisito
 
-Con un carril por proveedor, un proveedor con K registros y latencia media L necesita
-`K × L` segundos de las 86.400 del día. Dejando 30 % de margen para reintentos:
+Con un solo carril por proveedor, un proveedor con K registros y un costo por llamada L necesita
+`K × L` segundos de las 86.400 del día. L es la latencia media de la API más lo que el carril
+tarda en la cola y en la base por cada mensaje; la calculadora supone 100 ms para eso
+(`--overhead-ms`, un supuesto sin medir). Dejando 30 % de margen para retries:
 
 ```
-registros por proveedor ≤ 86.400 × 0,7 / L        con L = 0,8 s  →  75.600 registros
+registros por proveedor ≤ 86.400 × 0,7 / L        con L = 0,8 s + 0,1 s  →  67.200 registros
 ```
 
-`pnpm feasibility` hace esta cuenta por proveedor. Con 1M de registros, 50 proveedores y un
-reparto desigual (Zipf 1,1) a 800 ms por llamada, **dos proveedores no entran en el día** y un
-tercero queda justo: el más grande tiene 261.000 registros y necesitaría 2,4 días de carril.
+`pnpm feasibility` hace esta cuenta por proveedor e imprime sus supuestos: una llamada in-flight por
+proveedor, un carril ocupado desde la recepción hasta el borrado, 86.400 s por día y utilización
+objetivo de 0,7. Con 1M de registros, 50 proveedores y un reparto desigual (Zipf 1,1) a 800 ms
+por llamada, **dos proveedores no entran en el día** y un tercero queda justo: el más grande
+tiene 261.182 registros, una utilización de 2,72, y necesitaría 2,7 días de carril. Sin el
+sobrecosto (`--overhead-ms 0`) la utilización baja a 2,42 y el veredicto es el mismo.
 
-Esto es lo primero que hay que validar con datos reales (supuesto S9), y es también el primer
+Esto es lo primero que hay que validar con datos reales (supuesto S15), y es también el primer
 límite al escalar N veces: con 10 veces más registros y los mismos 50 proveedores, no entra
 ninguno ni con reparto parejo. Las salidas son tres y ninguna es técnica solamente: más
 proveedores, una API más rápida, o acordar con cada proveedor cuántas llamadas simultáneas
 tolera y darle esa cantidad de carriles.
 
+### La ventana de 120.000 mensajes de SQS FIFO
+
+SQS FIFO revisa los primeros 120.000 mensajes de la cola para decidir qué message groups puede entregar.
+Si esos 120.000 son de proveedores que no avanzan, los mensajes de los demás quedan detrás y no
+se entregan aunque sus proveedores estén libres. No hace falta una pausa para llegar ahí: alcanza
+con un proveedor que recibe más de lo que atiende.
+
+Cuenta con el escenario de referencia (1M de registros, 50 proveedores, Zipf 1,1, 0,9 s por
+llamada contando el sobrecosto, slots repartidos en la ventana de 1.380 minutos):
+
+| Proveedor  | Registros | Llegan por minuto | Atiende por minuto | Se acumulan por minuto |
+| ---------- | --------- | ----------------- | ------------------ | ---------------------- |
+| El mayor   | 261.182   | 189,3             | 66,7               | 122,6                  |
+| El segundo | 121.846   | 88,3              | 66,7               | 21,6                   |
+| El tercero | 78.003    | 56,5              | 66,7               | 0                      |
+| **Total**  |           |                   |                    | **144**                |
+
+`120.000 / 144 ≈ 830 minutos`: la cola llega a la ventana cerca de las **14 horas** del día
+operativo, en un día normal y sin ninguna falla. Sin el sobrecosto (0,8 s por llamada, 75 por
+minuto) se acumulan 128 por minuto y el límite llega cerca de las 16 horas.
+
+A partir de ahí los demás proveedores dejan de recibir mensajes a su ritmo: solo avanzan a medida
+que los dos grandes consumen la cabeza de la cola, unos 133 mensajes por minuto entre los dos,
+contra unos 450 por minuto que llegan del resto. El día termina con atraso en todos.
+
+Mitigaciones:
+
+- **Hoy:** la alarma de mensajes visibles (> 50.000) salta unas 8 horas antes. Lo que se puede hacer es deshabilitar el schedule del planner para que no encole más mientras los
+  workers drenan la cola. Los slots que no se planifiquen salen como `missing` en el informe del día.
+- **Admission control (diseño, no construido).** El planner no encola para un proveedor
+  que ya tiene más mensajes en cola de los que puede atender en un plazo fijo.
+  - Dato que necesita: mensajes en cola por proveedor, calculado como encolados del día menos
+    ejecuciones creadas del día para ese proveedor. Los encolados los cuenta el planner en
+    su estado; las ejecuciones creadas salen de la base con un índice por fecha y proveedor.
+  - Límite: la capacidad del proveedor en 30 minutos (`30 × 60 / L`, unos 2.000 mensajes a 0,9 s)
+    y una suma de límites por debajo de 50.000, el umbral de la alarma de mensajes visibles.
+  - Lo que sobra no se encola. Se guarda como pendiente, con su proveedor, y el
+    planner lo encola en orden cuando el proveedor baja del límite. Lo que sigue pendiente al
+    cierre aparece en el informe como "no admitido", separado de los faltantes.
+  - Con eso la cola refleja lo que cada proveedor puede atender, y el atraso queda en la base,
+    donde se mide por proveedor.
+- **Alternativas de fondo:** una cola por proveedor grande, o la base como cola
+  ([ADR 0009](adr/0009-cola-sqs-fifo-con-un-grupo-por-proveedor.md)).
+
+Ni la cola en memoria ni el simulador modelan esta ventana: en ellos el atraso de un proveedor
+nunca frena a otro. El escenario `hot-provider` muestra el atraso del proveedor grande pero no
+este efecto.
+
 ### Mediciones
 
-En local, con 1.000.000 de filas en Postgres 17 (Docker). No son mediciones en AWS.
+En local, con 1.000.000 de filas en Postgres 17 (Docker). No son mediciones en AWS. La medición
+del planner es del envío secuencial; hoy manda hasta 8 batches de `SendMessageBatch` a la vez
+(`SQS_SEND_CONCURRENCY`) y eso no se volvió a medir.
 
 | Medida                                              | Valor                        |
 | --------------------------------------------------- | ---------------------------- |
 | Registros por slot                                  | 616 a 777 (media 694)        |
 | Lectura de una página de 500 registros de un slot   | 3 ms                         |
-| Planificador, envío secuencial al emulador de SQS   | ≈ 1.170 mensajes por segundo |
-| Trabajo del planificador por minuto de reloj        | ≈ 0,6 s                      |
+| Planner, envío secuencial al emulador de SQS        | ≈ 1.170 mensajes por segundo |
+| Trabajo del planner por minuto de reloj             | ≈ 0,6 s                      |
 | Tamaño de 999.000 ejecuciones con respuesta de 1 KB | 1,63 GB                      |
 | Conciliación de 1.000.000 de registros              | 11 s                         |
 
 ### Qué se rompe primero
 
-| Volumen diario                    | 1M              | 10M               | 100M                                  |
-| --------------------------------- | --------------- | ----------------- | ------------------------------------- |
-| Llamadas por segundo              | 11,6            | 116               | 1.157                                 |
-| Mensajes por minuto               | 694             | 6.944             | 69.444                                |
-| Carriles necesarios a 0,8 s       | 14              | 133               | 1.323                                 |
-| Escrituras por segundo en la base | 58              | 580               | 5.800                                 |
-| Almacenamiento por día (1 KB)     | 1,6 GB          | 16 GB             | 163 GB                                |
-| Planificador secuencial           | sobra           | sobra             | al límite: hay que enviar en paralelo |
-| Cola SQS FIFO                     | sobra           | sobra             | modo de alto rendimiento              |
-| Almacén de estado                 | instancia chica | instancia mediana | revisar la decisión (DynamoDB)        |
+Las columnas de 10M y 100M son estimaciones lineales a partir de las mediciones de 1M.
 
-"Carriles necesarios" es `llamadas por segundo × latencia / 0,7`: la cantidad mínima de llamadas
-simultáneas, es decir de proveedores o de carriles por proveedor. Es la fila que manda.
+| Volumen diario                             | 1M                                                            | 10M                                         | 100M                                                                                |
+| ------------------------------------------ | ------------------------------------------------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------- |
+| Llamadas por segundo                       | 11,6                                                          | 116                                         | 1.157                                                                               |
+| Mensajes por minuto                        | 694                                                           | 6.944                                       | 69.444                                                                              |
+| Mínimo de carriles a 0,9 s, reparto parejo | 15                                                            | 149                                         | 1.488                                                                               |
+| Escrituras por segundo en la base          | 58                                                            | 580                                         | 5.800                                                                               |
+| Almacenamiento por día (1 KB)              | 1,6 GB                                                        | 16 GB                                       | 163 GB                                                                              |
+| Planner                                    | ≈ 0,6 s por minuto en secuencial                              | ≈ 6 s por minuto en secuencial              | ≈ 60 s por minuto en secuencial; el envío en paralelo no está medido                |
+| Conciliación                               | 11 s                                                          | ≈ 2 minutos                                 | ≈ 18 minutos de un máximo de 30 en Lambda (1.800 s): conviene pasarla a task de ECS |
+| Cola SQS FIFO                              | ventana de 120.000 a media tarde si hay proveedores saturados | ventana en pocas horas                      | modo de alto rendimiento y admission control obligatorio                            |
+| Base de datos                              | instancia chica                                               | instancia mediana, particionado obligatorio | revisar la decisión (ADR 0011)                                                      |
+
+"Mínimo de carriles" es `llamadas por segundo × costo por llamada / 0,7` y supone la carga
+repartida pareja entre muchos proveedores. Con el reparto Zipf del ejemplo, `pnpm feasibility`
+pide 55 carriles para 1M con 50 proveedores, porque los tres más grandes necesitarían 4, 2 y 2;
+con un carril por proveedor solo hay 50 utilizables. La fila que manda es la de cada proveedor, de la
+calculadora: si un proveedor no entra en su carril, ningún total lo arregla.
+
+Lo primero que se rompe, en orden:
+
+1. **Por proveedor, desde 1M:** el carril de los proveedores grandes y, con eso, la ventana de
+   120.000 mensajes. Se ve en la [etapa 1](entregables/4-plan-de-desarrollo.md) con los datos reales.
+2. **A 10M:** el almacenamiento (480 GB con 30 días de retención) obliga a tener el particionado
+   y la retención construidos. El planner y la conciliación todavía entran.
+3. **A 100M:** el planner, medido en secuencial, deja de entrar en su minuto si el envío en
+   paralelo no rinde lo que se espera, el reconciler se acerca
+   al máximo de una Lambda y pasa a una task de ECS o a contadores por slot, y 5.800 escrituras
+   por segundo piden revisar la base.
 
 ### Cómo se reparte la carga entre los slots
 
-El slot es `hash(id) mod 1440`. Un hash devuelve un número que parece al azar y cambia por completo
-ante cualquier cambio de la entrada: ids consecutivos no caen en slots vecinos, y el hash no ve ni
-el proveedor ni el orden de carga. Si los primeros 50.000 registros son de un mismo proveedor,
-quedan unos 35 por slot durante todo el día, por debajo de los 75 por minuto que admite una sola
-llamada a la vez con 0,8 s.
+El slot base es `hash(id) mod 1440`. Un hash devuelve un número que parece al azar y cambia por
+completo ante cualquier cambio de la entrada: ids consecutivos no caen en slots vecinos, y el hash
+no ve ni el proveedor ni el orden de carga. Si los primeros 50.000 registros son de un mismo
+proveedor, quedan unos 35 por slot durante todo el día, por debajo de las 63 llamadas que entran
+en un slot de 57,5 s con 0,9 s por llamada.
 
-Con rangos de ids (los primeros ~694 al minuto 0 y así) esos 50.000 caerían en los primeros 72
-minutos, contra una capacidad de 5.400 llamadas en ese tiempo. El hash existe para que la forma en
-que se cargaron los datos no se traslade a la forma en que se reparten las llamadas.
+Con rangos de ids (los primeros ~694 al slot 0 y así) esos 50.000 caerían en los primeros 72
+slots, unos 69 minutos, contra una capacidad de unas 4.600 llamadas en ese tiempo. El hash existe para que la forma en
+que se cargaron los datos no se traslade a la forma en que se reparten las llamadas. La rotación
+por fecha ([sección 4.2 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#42-cómo-se-reparte-el-día-y-por-qué-no-se-encola-todo-al-empezar)) suma el mismo desplazamiento a todos los registros, así que no cambia este
+reparto.
 
 Un proveedor con _n_ registros aparece en un slot dado con probabilidad ≈ 1 − e^(−n/1440): 63 % con
 1.440 registros, 97 % con 5.000. Los proveedores grandes están en todos los slots, así que la
-cantidad de proveedores por minuto es casi constante y se conoce antes de empezar el día.
+cantidad de proveedores por slot es casi constante y se conoce antes de empezar el día.
 
 ### Los dos extremos del reparto por proveedor
 
-| Reparto                                                                          | Qué limita                                                                                                                                                                | Qué se hace                                                                                                                                                              |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Pocos proveedores con muchos registros**                                       | La capacidad de cada proveedor: como mucho ~75.600 registros por día con 0,8 s.                                                                                           | No se arregla con cómputo. Más concurrencia acordada con el proveedor o una API más rápida.                                                                              |
-| **Muchos proveedores con pocos registros** (por ejemplo 100.000 con 10 cada uno) | La regla de uno por proveedor casi no frena. Manda `llamadas por segundo × latencia`. El planificador manda el slot entero al empezar el minuto, así que llega en ráfaga. | Los carriles son el freno: 80 carriles vacían un slot de 694 en unos 7 s y limitan a 80 las llamadas simultáneas a la API (160 ejecuciones de Lambda del cupo de 1.000). |
+| Reparto                                                                          | Qué limita                                                                                                                                                   | Qué se hace                                                                                                                                                                 |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Pocos proveedores con muchos registros**                                       | La capacidad de cada proveedor: como mucho ~67.200 registros por día con 0,9 s.                                                                              | Más concurrencia acordada con el proveedor o una API más rápida. Con cómputo no se arregla.                                                                                 |
+| **Muchos proveedores con pocos registros** (por ejemplo 100.000 con 10 cada uno) | La regla de uno por proveedor casi no frena. Manda `llamadas por segundo × latencia`. El planner manda el slot entero cuando vence, así que llega en ráfaga. | Los carriles son el freno: 80 carriles vacían un slot de 694 en unos 8 s y limitan a 80 las llamadas simultáneas a la API (160 ejecuciones de Lambda de la quota de 1.000). |
 
-En el segundo extremo, **más tareas empeoran las cosas**. Con 680 carriles el slot saldría entero
+En el segundo extremo, **agregar tasks no ayuda**. Con 680 carriles el slot saldría entero
 en menos de un segundo: va contra "distribuidas a lo largo del día", pide unas 1.300 ejecuciones de
-Lambda simultáneas a una cuenta que admite 1.000, y no adelanta el día, porque el slot siguiente
-llega igual a su minuto.
+Lambda simultáneas a una cuenta que admite 1.000 por defecto, y no adelanta el día, porque el slot
+siguiente vence igual a su hora.
 
-### Cuándo agregar tareas
+### Cuándo agregar tasks
 
-- **Por disponibilidad:** siempre dos, en zonas distintas.
-- **Por volumen:** cuando los carriles no alcanzan para vaciar cada slot dentro de su minuto, es
-  decir cuando `tareas × 40 < llamadas por segundo × latencia / 0,7`. Lo mueven el volumen total y
-  la latencia, no la cantidad de proveedores. Con 1M y 0,8 s alcanzan 14 carriles; con 10M, 133
-  (4 tareas).
+- **Por disponibilidad:** siempre dos, en AZ distintas.
+- **Por volumen:** cuando los carriles no alcanzan para vaciar cada slot antes de que venza el
+  siguiente. Cada task tiene `WORKER_CONCURRENCY` carriles, 16 por defecto y hasta 40.
+  Cada carril atiende un mensaje a la vez. `tareas × WORKER_CONCURRENCY`
+  se compara con dos números: el mínimo de carriles de la tabla anterior (15 con 1M) y la
+  cantidad de proveedores que pueden tener mensajes a la vez, uno por carril (50 en el ejemplo).
+  Dos tasks por defecto dan 32: cubren el volumen, y si los 50 proveedores tienen un mensaje al
+  mismo tiempo algunos esperan a que se libere un carril. Para que ninguno espere hacen falta 4
+  tasks, o 2 con `WORKER_CONCURRENCY` en 25. Con 10M y carga pareja hacen falta 149 carriles:
+  4 tasks de 40.
 - **Nunca por largo de cola.** Una cola llena de mensajes de un solo proveedor se atiende de a uno,
-  con o sin más tareas.
+  con o sin más tasks.
 
-Hoy la cantidad de tareas es fija. Las dos formas de ajustarla, ninguna construida:
+Hoy la cantidad de tasks es fija. Las dos formas de ajustarla, ninguna construida:
 
 1. **Una vez por día.** El volumen y los proveedores salen del catálogo, y el slot de cada registro
    se conoce de antemano. Un paso de la conciliación puede fijar la cantidad deseada del servicio
    de ECS para el día siguiente.
 2. **Durante el día.** El worker publica la ocupación de sus carriles y ECS Service Auto Scaling
    mantiene ese valor debajo de un umbral. Si los carriles siguen llenos cuando llega el slot
-   siguiente, hay atraso y hace falta otra tarea.
+   siguiente, hay atraso y hace falta otra task.
 
-El planificador no decide la escala aunque conozca los proveedores de cada slot. Tiene un solo
+El planner no decide la escala aunque conozca los proveedores de cada slot. Tiene un solo
 trabajo, no necesita permisos sobre ECS, y decidir 1.440 veces por día daría el mismo número.
 
-## 11. Operación
+## 6. Operación y seguridad
 
-### Observabilidad
+### 6.1 Observabilidad
 
 - **Logs** en JSON. Cada línea del worker lleva `executionId`, `provider`, `attempt`,
-  `deliveryCount` y `correlationId`. El `correlationId` es el mismo valor que la API interna
-  recibe en `X-Correlation-Id`, y la API de operaciones usa el mismo nombre: una sola consulta en
-  CloudWatch Logs Insights junta las dos puntas de una llamada. Nunca se loguea el `body` ni la
+  `deliveryCount` y `correlationId`. El `correlationId` viaja a la API interna en `X-Correlation-Id`.
+  Si la API lo registra, una sola consulta en CloudWatch Logs Insights junta las dos puntas de una
+  llamada. Nunca se loguea el `body` ni la
   respuesta.
-- **Errores en el log**, siempre con `describeError` (R57). Lleva nombre, código del catálogo,
-  mensaje recortado a 300 caracteres, credenciales de URL y tokens Bearer borrados, y las
-  primeras líneas del stack. Un `unhandledRejection` o `uncaughtException` deja una línea
-  estructurada y termina el proceso con código 1, para que el orquestador lo reemplace.
-- **Métricas** en formato EMF de CloudWatch, todas del catálogo `METRIC` (R56). Sin el id de
-  registro como dimensión.
-- **Salud.** Cada proceso tiene una señal de vida que no hace I/O, y la API
-  tiene además una de disponibilidad que sí mira las dependencias.
-  - **API de operaciones.** `GET /health/live` responde desde memoria, sin autenticación:
-    `{"status":"up","version":"1.4.0","commit":"abc1234","uptimeSeconds":90}`. Es el chequeo del
-    contenedor. No toca la base a propósito: una caída de la base no tiene que reiniciar todas las
-    tareas en bucle. `GET /health/ready` también es público y revisa la base: 200 `ready` o 503
-    `not_ready`. Cada sonda tiene 2 s de tope, y la respuesta se guarda 1 s y se comparte entre
-    pedidos simultáneos, así que muchos clientes no apilan consultas sobre una base con problemas.
-    No dice por qué cayó la dependencia: el motivo va al log como aviso `not ready` con
-    `down: "database:unreachable"`. Es el chequeo del grupo de destino del ALB: si falla, la tarea
-    sale de rotación y nada más. Los pedidos de salud exitosos se loguean
-    en `debug`.
-  - **Worker y planificador.** No tienen puerto: cada uno escribe un archivo de latido y el
-    chequeo del contenedor (`dist/entrypoints/<proceso>/healthcheck.js`) falla si el latido supera
-    su límite. El límite viaja en el mismo archivo.
-    - Worker: cada ciclo late después de cada vuelta, y el archivo guarda el latido del ciclo más
-      atrasado, así que un solo ciclo colgado alcanza para marcar el proceso. Límite: el doble de
-      la suma de la espera de la cola, el timeout de la llamada y el backoff máximo (140 s con los
-      valores por defecto: 10 s, 30 s y 30 s).
-    - Planificador: late en cada pasada. Límite: 2 × (`PLANNER_TICK_MS` + `PLANNER_MAX_RUN_MS`),
-      130 s con 15 s y 50 s. En AWS corre en Lambda y lo vigila su métrica de atraso; el latido
-      cubre al proceso de larga vida (compose, o si se corre como servicio).
-    - El objeto de latido se crea después del arranque, para que la espera de las dependencias no
-      lo envejezca.
-    - El latido se escribe aunque la vuelta haya fallado, porque reiniciar no arregla una
-      dependencia caída. Lo que detecta es un proceso colgado.
-    - Si el archivo no se puede escribir, el proceso sigue andando y deja un aviso; el chequeo
-      fallará. Por eso, con un sistema de archivos raíz de solo lectura, `/tmp` tiene que ser un
-      volumen escribible (tmpfs).
-- **Informe diario** de la conciliación: es el indicador principal del sistema.
+- **Errores en el log** con una forma única: nombre, código del catálogo de errores, mensaje
+  recortado y las primeras líneas del stack. Antes de loguear se borra lo que parece una
+  credencial. Un error fatal deja una línea y termina el proceso para que el orquestador lo
+  reemplace.
+- **Métricas** en formato EMF de CloudWatch, todas de un catálogo con nombre, unidad y
+  dimensiones permitidas. Sin el id de registro como dimensión. Lo que SQS publica por su cuenta
+  (profundidad, antigüedad, DLQ) no se emite desde el código.
+- **Salud.** Worker y planner escriben un heartbeat que lee el chequeo del container. Un proceso
+  colgado deja de latir y el orquestador lo reemplaza.
+- **Informe del día** de la conciliación: es el indicador principal del sistema.
+
+Las prácticas de logs, errores y métricas están en
+[reglas-de-arquitectura.md](reglas-de-arquitectura.md), sección 6.
 
 Las alarmas no están creadas porque no hay infraestructura como código, pero cada una ya tiene
-de dónde leer. Lo que SQS publica por su cuenta no se emite desde el código:
+de dónde leer:
 
-| Alarma                                  | Fuente                                                                                | Umbral                      | Qué hacer                                                                       |
-| --------------------------------------- | ------------------------------------------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------- |
-| Mensajes en la cola de descartados      | SQS: `ApproximateNumberOfMessagesVisible` de la DLQ                                   | > 0                         | Leer el mensaje, corregir la causa y reinyectarlo a mano.                       |
-| Antigüedad del mensaje más viejo        | SQS: `ApproximateAgeOfOldestMessage`                                                  | > 30 min                    | Ver qué proveedor está retenido (`GET /v1/providers/:id`) o si faltan workers.  |
-| Mensajes visibles                       | SQS: `ApproximateNumberOfMessagesVisible`                                             | > 50.000                    | Se acerca la ventana de 120.000 de SQS FIFO; pausar al proveedor atrasado.      |
-| Atraso del planificador                 | Propia: `planning.lag_slots` (máximo en 5 min); sin datos cuenta como falla           | > 5                         | El planificador no corre o no termina dentro de su presupuesto.                 |
-| Faltantes al cierre                     | Propia: `reconciliation.missing`, sin dimensión y por proveedor; solo del día de ayer | > 0                         | Se perdió planificación; el informe trae una muestra de ids.                    |
-| Finalización del día                    | Propia: `reconciliation.completion_rate`, sin dimensión y por proveedor               | < 0,99                      | Revisar el informe del día de ese proveedor.                                    |
-| Un proveedor pausado de forma sostenida | Propia: `dispatch.message` con `outcome` `provider_paused` o `parked`, por proveedor  | > 0 en 12 períodos de 5 min | Pausa larga o credencial vencida del lado del proveedor.                        |
-| Llamadas que fallan                     | Propia: `dispatch.attempt` con `verdict` distinto de `success`, por proveedor         | > 20 % en 15 min            | Mirar el estado del proveedor y su cortacircuito.                               |
-| Fallas al procesar mensajes             | Propia: `dispatch.processing_failed`                                                  | > 0 en 3 períodos de 5 min  | Errores fuera de lo esperado (base caída, bug): ver el log con `describeError`. |
-| Resultados perdidos por concurrencia    | Propia: `dispatch.completion_lost`                                                    | > 0                         | No debería pasar nunca: indica dos workers sobre la misma ejecución.            |
-| Worker colgado                          | Chequeo de salud del contenedor (latido)                                              | 3 fallas seguidas           | ECS reemplaza la tarea; si se repite, buscar la llamada que no vuelve.          |
-| Proceso que termina por un error fatal  | Filtro de métricas sobre el log `fatal error, exiting`                                | > 0                         | Leer la línea: trae el evento, el error y el stack.                             |
+| Alarma                                  | Fuente                                                                                    | Umbral                      | Qué hacer                                                                                                                                 |
+| --------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Mensajes en la DLQ                      | SQS: `ApproximateNumberOfMessagesVisible` de la DLQ                                       | > 0                         | Leer el mensaje, corregir la causa y reinyectarlo a mano.                                                                                 |
+| Antigüedad del mensaje más viejo        | SQS: `ApproximateAgeOfOldestMessage`                                                      | > 30 min                    | Ver en el log qué proveedor tiene mensajes retenidos (`dispatch.message` con `outcome` `provider_paused` o `parked`) o si faltan workers. |
+| Mensajes visibles                       | SQS: `ApproximateNumberOfMessagesVisible`                                                 | > 50.000                    | Se acerca la ventana de 120.000 de SQS FIFO ([sección 5](#5-capacidad-y-escala)); ver la mitigación de esa sección.                       |
+| Atraso del planner                      | Propia: `planning.lag_slots` (máximo en 5 min); sin datos cuenta como falla               | > 5                         | El planner no corre o no termina dentro de su presupuesto.                                                                                |
+| Nunca planificados al cierre            | Propia: `reconciliation.missing`, sin dimensión y por proveedor; solo del día de ayer     | > 0                         | El planner no llegó a todos los slots; el informe trae una muestra de ids.                                                                |
+| Planificados sin procesar al cierre     | Propia: `reconciliation.unprocessed`, sin dimensión y por proveedor; solo del día de ayer | > umbral de altas del día   | Mensajes perdidos o altas tardías; revisar la muestra de ids contra la fecha de alta.                                                     |
+| Finalización del día                    | Propia: `reconciliation.completion_rate`, sin dimensión y por proveedor                   | < 0,99                      | Revisar el informe del día de ese proveedor.                                                                                              |
+| Un proveedor pausado de forma sostenida | Propia: `dispatch.message` con `outcome` `provider_paused` o `parked`, por proveedor      | > 0 en 12 períodos de 5 min | Pausa larga o credencial vencida del lado del proveedor.                                                                                  |
+| Llamadas que fallan                     | Propia: `dispatch.attempt` con `verdict` distinto de `success`, por proveedor             | > 20 % en 15 min            | Mirar el estado del proveedor y su circuit breaker.                                                                                       |
+| Fallas al procesar mensajes             | Propia: `dispatch.processing_failed`                                                      | > 0 en 3 períodos de 5 min  | Errores fuera de lo esperado (base caída, bug): ver el log del error.                                                                     |
+| Resultados perdidos por concurrencia    | Propia: `dispatch.completion_lost`                                                        | > 0                         | No debería pasar nunca: indica dos workers sobre la misma ejecución.                                                                      |
+| Ejecuciones guardadas que no se leen    | Propia: `dispatch.unreadable_execution`                                                   | > 0                         | Una fila contradice su estado (edición a mano o bug): el log trae la clave y el motivo.                                                   |
+| Worker colgado                          | Chequeo de salud del container (heartbeat)                                                | Falla el chequeo            | El orquestador reemplaza la task; si se repite, buscar la llamada que no vuelve.                                                          |
+| Proceso que termina por un error fatal  | Filtro de métricas sobre el log `fatal error, exiting`                                    | > 0                         | Leer la línea: trae el evento, el error y el stack.                                                                                       |
 
-### Arranque, conexiones y apagado
+### 6.2 Startup, conexiones y graceful shutdown
 
-**Arranque.** Worker, planificador y API de operaciones revisan sus dependencias antes de empezar
-a trabajar (la API, antes de `listen`). El worker y el planificador revisan la base y la cola; la
-API, la base. Un chequeo nunca rechaza: devuelve `up` o `down` con un problema y si es permanente.
+- **Startup.** Cada proceso espera a la base y a la cola antes de trabajar. Reintenta lo
+  transitorio hasta 30 s y termina con un error claro ante uno permanente: credenciales
+  inválidas, esquema atrasado o una cola que no existe o no es FIFO.
+- **Conexiones.** Cada proceso tiene un pool acotado. Con 2 tasks de worker el total ronda las 40
+  conexiones, así que no hace falta RDS Proxy. Haría falta si el worker pasara a Lambda, porque
+  cada invocación abre las suyas.
+- **Graceful shutdown.** Al recibir la señal de apagado, el worker deja de pedir mensajes y termina
+  las llamadas en curso, como mucho en 55 s. El orquestador tiene que esperar más que eso, para
+  que un deploy no corte intentos a la mitad.
 
-- Base: una consulta lee `max(version)` de `schema_migrations` y exige que sea al menos la última
-  migración de esta versión. Un esquema por delante del código es válido: las migraciones solo
-  agregan (se expande ahora y se quita en una versión posterior), así que la versión saliente
-  sigue andando durante un despliegue gradual. Son permanentes `28P01`, `28000`, `3D000`,
-  `42501` (`access_denied`), `3F000` y `42P01` (`schema_behind`). Una conexión rechazada, cortada
-  o sin respuesta es `unreachable` y transitoria.
-- Cola: `GetQueueAttributes(FifoQueue)`. Tiene que existir y ser FIFO: una cola estándar perdería
-  en silencio el orden por proveedor que evita las llamadas simultáneas al mismo proveedor. Una
-  cola inexistente o un error de IAM o de credenciales es permanente.
-- Lo transitorio se reintenta con espera exponencial (0,5 s, duplicando, hasta 5 s), con 5 s de
-  tope por chequeo y hasta un plazo de 30 s. Lo permanente corta la espera al instante.
-- Si falla, deja una línea `start-up checks failed, exiting` con `reason` (`permanent` o
-  `deadline`) y `down` (por ejemplo `queue:queue_not_found`), y sale con código 3, el mismo de los
-  CLI cuando no terminan. Un SIGTERM durante la espera sale con 0.
-- Los handlers de Lambda no lo hacen: la fase de inicio tiene tope de 10 s y el primer evento
-  muestra el mismo error.
-- Al terminar, cada proceso deja un resumen (`worker started`, `planner started`,
-  `ops api listening`) con el commit, el tamaño del pool y `shutdownBudgetMs`. Toda línea de log
-  lleva `service` y `version`. La versión sale de `APP_VERSION` y `GIT_SHA`, que fija la
-  construcción de la imagen (también como etiquetas OCI).
+### 6.3 Seguridad
 
-**Conexiones.** Cada conexión lleva `application_name = tapi-dispatcher:<proceso>`, visible en
-`pg_stat_activity`. El pool usa `keepAlive`, rota las conexiones a los 1.800 s (tras una
-conmutación de RDS o un cambio de DNS las viejas se drenan) y corta del lado del cliente a los
-20 s (`statement_timeout` de 15 s más 5 s) por si el servidor no responde nunca. La CLI de
-migraciones apaga ese corte porque levanta el `statement_timeout` para crear el índice en paralelo.
+**Entrada no confiable.** La tabla de origen es de otro equipo.
 
-| Proceso            | Pool máximo                                          |
-| ------------------ | ---------------------------------------------------- |
-| Worker             | min(30, concurrencia × mensajes por lectura + 2): 30 |
-| Planificador       | 5                                                    |
-| API de operaciones | 5                                                    |
-| Conciliación       | 3                                                    |
-| `lambda-worker`    | 3                                                    |
-| `lambda-planner`   | 2                                                    |
-| `lambda-reconcile` | 2                                                    |
+- El `endpoint` solo puede resolver al origen de la API interna y dentro del prefijo de ruta de
+  la URL base, sin redirecciones ni credenciales en la URL. Se rechazan los segmentos `.` y `..`,
+  los separadores codificados (`%2e`, `%2f`, `%5c`) y los fragmentos, porque un servidor o un
+  proxy podría decodificarlos después del control.
+- Un `body` de más de 256 KiB, medido en UTF-8, hace inválida la fila (`body: too large`). Las
+  filas inválidas se saltean y se cuentan, sin loguear su contenido.
+- El nombre del proveedor se normaliza (S14) y los ids viajan en los headers codificados con
+  porcentajes.
 
-Las Lambdas usan pools chicos porque escalan sumando instancias, cada una con su pool; sus
-sentencias son cortas y no retienen una conexión durante la llamada a la API interna. En AWS se
-conectan por RDS Proxy. El presupuesto de conexiones es: tareas de worker × 30 + planificador 5 +
-tareas de la API × 5 + concurrencia de Lambda × su pool, y ese total tiene que quedar por debajo de
-`max_connections` de RDS menos una reserva para administración y migraciones.
+**Autenticación ante la API interna.** Hoy el cliente HTTP no firma ni manda token. Cómo se
+autentica es una pregunta abierta para el equipo de la API (supuesto S8). La propuesta es que el
+worker firme cada request con el rol IAM de su task, sin secrets que rotar. Cambia solo el adapter
+HTTP.
 
-**Apagado.** Con SIGTERM cada proceso termina lo que tiene en curso y sale; si no llega, se
-fuerza la salida cuando vence su presupuesto. El orquestador tiene que esperar más que eso.
+**Permisos.** Cada componente tiene solo los permisos que usa:
 
-| Proceso            | Chequeo del contenedor                          | Presupuesto de apagado                                             | Espera del orquestador                       |
-| ------------------ | ----------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------- |
-| Worker             | Latido (`worker/healthcheck.js`)                | `REQUEST_TIMEOUT_MS` + `WORKER_WAIT_MS` + 15 s: 55 s (30 s y 10 s) | ECS `stopTimeout` 60 s (compose: 25 s)       |
-| Planificador       | Latido (`planner/healthcheck.js`)               | `PLANNER_MAX_RUN_MS` + 15 s: 65 s                                  | compose: 70 s                                |
-| API de operaciones | `wget /health/live`; el ALB usa `/health/ready` | 15 s: Fastify responde 503 a lo nuevo y vacía lo que está en curso | `deregistration_delay` de 30 s; compose 20 s |
+- en la cola, el planner encola, el worker recibe, borra, retiene y reencola, y el reconciler no la
+  toca;
+- en la base hay tres roles: uno para las migraciones, que es el único que cambia el esquema; uno
+  para worker, planner y reconciler, que lee y escribe las tablas propias; y lectura sobre las
+  columnas que se usan de la tabla de registros, que es ajena;
+- el índice de slots de la tabla de registros lo crea su dueño antes del primer deploy, porque en
+  Postgres solo el dueño de una tabla puede crearle un índice.
 
-- El `stopTimeout` de Fargate es de 30 s por defecto y 120 s como máximo; el worker necesita 60 s.
-- ECS saca el destino del ALB antes de mandar SIGTERM. El `deregistration_delay` por defecto es de
-  300 s; con 30 s alcanza.
-- El `keepAliveTimeout` por defecto de Fastify (72 s) supera el tiempo ocioso del ALB (60 s), lo
-  que evita los 502 por reutilizar una conexión cerrada.
-- A propósito no se aborta la espera larga de SQS al recibir SIGTERM: un mensaje recibido y
-  descartado quedaría invisible durante todo el plazo de visibilidad y bloquearía el grupo FIFO de
-  su proveedor.
-- Definición de tarea de ECS recomendada (no hay infraestructura como código en el repositorio):
-  chequeo del contenedor con los mismos comandos, intervalo de 30 s, timeout de 5 s, 3 reintentos
-  y `startPeriod` de 60 s (el plazo de arranque es de 30 s); chequeo del ALB en `/health/ready`;
-  `readonlyRootFilesystem` con `/tmp` como tmpfs; y `NODE_OPTIONS=--max-old-space-size` en cerca
-  del 75 % de la memoria de la tarea.
-- La imagen no define `HEALTHCHECK`: es una sola imagen para varios procesos y ECS lo ignora. En
-  compose, el worker y el planificador usan intervalo de 30 s, timeout de 5 s, `start_period` de
-  60 s y 3 reintentos; la API, intervalo de 10 s y timeout de 3 s.
+**Red.** Lo mismo que en el [diagrama de arquitectura](entregables/1-diagrama-de-arquitectura.md#1-arquitectura-en-aws):
 
-### Seguridad
+- Todo corre en subnets privadas de una VPC. Ningún componente tiene IP pública y la base solo
+  acepta conexiones del worker, el planner y el reconciler.
+- Los procesos llegan a los servicios de AWS por VPC endpoints, sin salida a internet.
+- El worker llama a la API interna por HTTPS. Cómo está expuesta la API no se sabe (supuesto S4).
 
-- La tabla de origen es entrada no confiable: el `endpoint` solo puede resolver al origen de la
-  API interna.
-- Secretos por entorno, desde Secrets Manager. Un rol de IAM por proceso, con el mínimo
-  necesario. Cifrado en reposo en cola, base y bucket.
-- Todo en subredes privadas. La API de operaciones no se expone a internet y compara el token en
-  tiempo constante.
-- Los comandos destructivos del CLI se niegan a correr contra una base que no sea local.
-- Con `NODE_ENV=production` la configuración no arranca si `SQS_ENDPOINT` apunta a un emulador,
-  si `OPS_API_KEY` es el token de demo o si `DATABASE_URL` no exige TLS (`sslmode=require`,
-  `verify-ca` o `verify-full`). La demo de Docker corre la misma imagen y las levanta con
-  `DEPLOYMENT_ENV=local`; si falta la variable, siguen activas. Los handlers de Lambda las tienen
-  siempre, porque ese runtime no fija `NODE_ENV`.
-- La API de operaciones responde solo entradas de su catálogo `PROBLEMS`. Un cuerpo que no se
-  puede leer responde `MALFORMED_REQUEST` sin repetir el mensaje del parser, que en Node cita la
-  entrada. Un error desconocido responde `INTERNAL_ERROR` genérico y el detalle va al log.
+**Secrets y cifrado.** Las credenciales de la base están en Secrets Manager. La cola, la base y
+el bucket están cifrados en reposo, y la conexión a la base usa TLS. En producción la
+configuración no arranca si la API interna no es HTTPS o si la base no exige TLS.
 
-### Costo mensual estimado
+**Datos personales.**
 
-us-east-1, 1M de consultas por día, 0,8 s de latencia media, respuestas de 1 KB y 30 días de
-retención. Precios verificados el 2026-12-01; las cantidades son supuestos.
+| Dónde viven                | Qué hay                                  | Quién lo lee                                                                      |
+| -------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------- |
+| Tabla de registros (ajena) | `body` de cada consulta                  | El worker, para enviarlo. No se copia.                                            |
+| `executions.result` y S3   | Respuesta final de la API (supuesto S21) | Quien tenga acceso a la base. En S3 queda la referencia desde `executions.result` |
+| Cola y logs                | Solo ids, proveedor, fecha e intento     | Operación                                                                         |
 
-| Pieza                                             | Cálculo                          | US$ al mes |
-| ------------------------------------------------- | -------------------------------- | ---------- |
-| Workers: 2 tareas Fargate de 0,5 vCPU y 1 GB      | 2 × 730 h × 0,0247               | 36         |
-| API de operaciones: 1 tarea de 0,25 vCPU y 0,5 GB | 730 h × 0,0123                   | 9          |
-| RDS PostgreSQL db.t4g.medium Multi-AZ             | 730 h × 0,129                    | 94         |
-| Almacenamiento de la base                         | 50 GB × 0,115                    | 6          |
-| SQS FIFO                                          | 63M de pedidos × 0,50 por millón | 32         |
-| Lambda y EventBridge Scheduler                    | dentro de la capa gratuita       | 0          |
-| **Subtotal**                                      |                                  | **≈ 177**  |
+La retención es una decisión pendiente del negocio. La propuesta es 30 días para los resultados
+en la base (borrando particiones diarias, [ADR 0011](adr/0011-estado-en-postgresql-gestionado.md)),
+la misma regla de ciclo de vida en el bucket, y 14 días en la DLQ, que es el
+máximo de SQS. Los logs no tienen datos personales y siguen la retención estándar de la cuenta.
 
-Sin cotizar: logs de CloudWatch (US$ 0,50 por GB), métricas (US$ 0,30 por serie al mes; las que
-llevan el proveedor como dimensión se multiplican por la cantidad de proveedores), el balanceador
-interno y la red. En sa-east-1, Fargate y RDS cuestan cerca del doble; SQS y Lambda, lo mismo.
-
-## 12. Ciclo de vida de desarrollo
-
-```mermaid
-flowchart LR
-  A["Especificación<br/>e invariantes"] --> B["ADR por decisión"]
-  B --> C["Test primero<br/>código después"]
-  C --> D["Pull request chico"]
-  D --> E["CI: lint, tipos,<br/>unitarios y contrato,<br/>integración, punta a punta"]
-  E --> F["Revisión"]
-  F --> G["Imagen y<br/>despliegue a dev"]
-  G --> H["Staging:<br/>carga y caos"]
-  H --> I["Producción:<br/>un proveedor,<br/>después todos"]
-  I --> J["Informe diario<br/>y alarmas"]
-  J -. "lo que se aprende" .-> A
-```
-
-| Etapa                | Qué se hace                                                                                                                                                                                                                                                   | Estado                                   |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| Requisitos           | Supuestos explícitos y preguntas abiertas (sección 3). Invariantes escritos antes que el código.                                                                                                                                                              | Hecho                                    |
-| Diseño               | Especificación como única fuente de verdad. Un ADR por decisión con alternativas reales.                                                                                                                                                                      | Hecho                                    |
-| Construcción         | 58 reglas numeradas, cada una con su forma de verificarse. Las de capas, tiempo y azar las aplica el lint; la de métricas, los tipos.                                                                                                                         | Hecho                                    |
-| Pruebas              | Unitarias, de contrato por puerto, de propiedades, simulador, integración y punta a punta.                                                                                                                                                                    | Hecho en local                           |
-| Integración continua | Un flujo de GitHub Actions con Postgres y ElasticMQ como servicios. Las pruebas de integración fallan en CI si el servicio no responde, en lugar de saltearse. También corre búsqueda de secretos, `pnpm audit` de producción y la construcción de la imagen. | Definido; no corrió en GitHub todavía    |
-| Revisión             | Pull requests chicos con plantilla (qué, por qué, cómo verificarlo). `CODEOWNERS` por zona: dominio, esquema, colas y cadena de suministro.                                                                                                                   | Hecho con agentes; falta revisión humana |
-| Entrega              | Imagen multi-etapa sin root, dependencias con versión exacta. Dependabot semanal agrupado; pnpm no instala versiones con menos de un día publicadas. Infraestructura como código.                                                                             | Imagen hecha; infraestructura no         |
-| Despliegue           | Migraciones solo hacia adelante antes de cada versión. Despliegue gradual con apagado ordenado.                                                                                                                                                               | No hecho                                 |
-| Salida a producción  | Primero un proveedor, con el resto pausado desde la API de operaciones; después por tandas.                                                                                                                                                                   | No hecho                                 |
-| Operación            | Informe diario, alarmas con su fuente y su acción (sección 11), revisión posterior a cada incidente.                                                                                                                                                          | Métricas hechas; alarmas propuestas      |
-
-### Qué corre en cada cambio
-
-| Control                     | Comando                 | Alcance                                |
-| --------------------------- | ----------------------- | -------------------------------------- |
-| Lint, formato, tipos, build | `pnpm gate`             | reglas de capas incluidas              |
-| Unitarias y de contrato     | `pnpm test`             | adaptadores en memoria, sin Docker     |
-| Integración                 | `pnpm test:integration` | contra Postgres y ElasticMQ            |
-| Punta a punta               | `pnpm test:e2e`         | un día completo                        |
-| Simulador                   | `pnpm simulate`         | todas las fallas a la vez, con semilla |
-
-### Uso de agentes de IA
-
-El código se escribió con agentes de IA, bajo las reglas R45 a R50 del repositorio:
-
-- La especificación y las reglas se escribieron **antes** que el código y fueron el único
-  encargo de los agentes.
-- El modelo y el esfuerzo se eligieron según el riesgo: el más capaz para el dominio, la
-  exclusión y el simulador; el más barato para el andamiaje.
-- La revisión la hicieron agentes con contexto limpio, que solo vieron la especificación y el
-  código.
-- Nada se dio por terminado sin correr los controles, y los resultados se informan tal cual.
-
-Lo que esa forma de trabajo encontró y corrigió: dos errores de concurrencia detectados por el
-simulador ([ADR 0008](adr/0008-suites-de-contrato-y-simulador-determinista.md)) y dos errores
-graves detectados en revisión (la paginación salteaba registros con ids numéricos; una sola fila
-mal cargada frenaba la planificación de todo el día).
-
-## 13. Plan de desarrollo
-
-Las estimaciones son para dos personas y son eso: estimaciones.
-
-| Etapa | Qué se entrega                                                                                                                                                           | Criterio de salida                                                              | Estimación    |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------- | ------------- |
-| 0     | Dominio, casos de uso, adaptadores locales, simulador, pruebas y demo en Docker.                                                                                         | Controles en verde; demo con 0 violaciones de concurrencia.                     | **Hecho**     |
-| 1     | Respuestas a las preguntas de la sección 3, con los dueños de la API y de la tabla. Factibilidad con datos reales por proveedor.                                         | Cada proveedor entra en el día, o hay un acuerdo sobre qué hacer con el que no. | 2 a 3 días    |
-| 2     | Infraestructura como código. Adaptador de S3. Particionado y retención de ejecuciones. Chequeos de salud y `stopTimeout` en las definiciones de tarea. Despliegue a dev. | Un día completo en dev contra SQS y RDS reales.                                 | 1 semana      |
-| 3     | Prueba de carga con 1M de registros contra una API simulada desplegada. Fallas inyectadas: matar tareas, failover de la base, proveedor caído.                           | I1 a I6 se cumplen en staging; tamaños de instancia confirmados.                | 1 semana      |
-| 4     | Producción con **un** proveedor y los demás pausados. Informe diario revisado a mano. Alarmas activas.                                                                   | Cinco días seguidos con finalización completa y sin faltantes.                  | 1 semana      |
-| 5     | Resto de los proveedores, por tandas. Guía de operación por alarma.                                                                                                      | Todos los proveedores activos; guardia con procedimientos.                      | 1 a 2 semanas |
-| 6     | Según lo que muestre la operación: carriles por proveedor, planificador que no encola para proveedores pausados, calendario por país.                                    | Se decide con datos, no ahora.                                                  | abierto       |
-
-La etapa 1 va primero porque es la única que puede cambiar el diseño. Si un proveedor no entra
-en el día, ninguna infraestructura lo arregla.
-
-Riesgos del plan:
-
-| Riesgo                                                               | Qué se hace                                                                   |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Un proveedor no entra en el día con una sola llamada a la vez        | Etapa 1. Se resuelve con el negocio o con el proveedor, no con código.        |
-| SQS real se comporta distinto que el emulador                        | Etapa 2: la suite de contrato corre contra SQS antes que cualquier otra cosa. |
-| La ventana de 120.000 mensajes deja sin servicio a proveedores sanos | Alarma desde el primer día; `MAX_HOLDS_PER_MESSAGE=1`; etapa 6.               |
-| No se puede agregar un índice a la tabla de origen                   | Réplica de lectura o copia del catálogo; cambia un adaptador.                 |
-| Repetir una consulta no es inocuo                                    | Etapa 1. Cambia la garantía de entrega (ADR 0002).                            |
-
-## 14. Límites conocidos y lo que no está construido
+## 7. Límites conocidos y lo que no está construido
 
 **Límites del diseño**
 
-- La exclusión por lease no es perfecta ante un worker congelado (sección 8.1).
+- La exclusión por lease no es perfecta ante un worker congelado ([sección 4.1 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#41-por-qué-el-message-group-no-alcanza)).
 - El lease cubre solo a este sistema. Otro consumidor de la misma API no lo ve.
-- Un atraso grande de uno o varios proveedores puede superar la ventana de 120.000 mensajes de
-  SQS FIFO y frenar a los demás ([ADR 0009](adr/0009-cola-sqs-fifo-con-un-grupo-por-proveedor.md)).
-- Una caída del almacén de estado de más de media hora manda mensajes a la cola de descartados,
+- Un proveedor con más carga de la que entra en el día llena la ventana de 120.000 mensajes de
+  SQS FIFO y frena a los demás. En el escenario de referencia pasa a media tarde de un día normal
+  ([sección 5](#5-capacidad-y-escala)). El admission control es diseño, no está construido.
+- Una caída de la base de más de media hora manda mensajes a la DLQ,
   y nada los reinyecta solo.
 - Un `401` o `403` propio de un registro pausaría a todo su proveedor.
-- Con los valores por defecto el enfriamiento tras un timeout casi no protege:
-  `REQUEST_TIMEOUT_MS` y `DOWNSTREAM_MAX_DURATION_MS` valen 30 s los dos, así que el bloqueo
-  termina cuando se detecta el timeout. Asume que las lambdas de la API no siguen más de 30 s; si
-  su timeout es mayor, hay que subir `DOWNSTREAM_MAX_DURATION_MS` a ese valor (sección 3).
-- Cada slot sale entero al comienzo de su minuto. Con muchos proveedores chicos llega en ráfaga a
-  la API interna, y lo único que la frena es la cantidad de carriles (sección 10).
-- El cortacircuito es por proveedor y necesita 5 fallas seguidas. Con proveedores de pocos
+- El cooldown tras un timeout supone que las lambdas de la API no siguen más de
+  `DOWNSTREAM_MAX_DURATION_MS` (60 s por defecto). Si su timeout es mayor, hay
+  que subirlo a ese valor (supuesto S5).
+- Cada slot sale entero cuando vence, cada 57,5 s. Con muchos proveedores chicos llega en ráfaga a
+  la API interna, y lo único que la frena es la cantidad de carriles ([sección 5](#5-capacidad-y-escala)).
+- El circuit breaker es por proveedor y necesita 5 fallas seguidas. Con proveedores de pocos
   registros casi nunca se abre, y si la que cae es la API interna cada proveedor gasta sus
   intentos por separado. No hay un freno global.
+- Por la rotación de slots, la consulta de un registro sale cada 15,2 o 38,2 horas, según el día
+  ([sección 4.2 de la justificación de decisiones](entregables/2-justificacion-de-decisiones.md#42-cómo-se-reparte-el-día-y-por-qué-no-se-encola-todo-al-empezar)).
+- Un 409 por una `Idempotency-Key` repetida termina `failed` aunque la consulta haya salido bien
+  ([sección 4](#4-casos-borde-y-fallas)).
 
 **No construido**
 
-- Infraestructura como código, y cualquier despliegue en AWS. Los handlers de Lambda tienen
-  tests unitarios y nunca se desplegaron.
-- Adaptador de S3 para respuestas grandes. Particionado y retención de la tabla de ejecuciones.
+- Infraestructura como código, y cualquier deploy en AWS. Los handlers de Lambda tienen
+  tests unitarios y nunca se deployaron.
+- Autenticación ante la API interna ([sección 6.3](#63-seguridad)).
+- Adapter de S3 para respuestas grandes. Particionado y retención de la tabla de ejecuciones.
+- Admission control por proveedor ([sección 5](#5-capacidad-y-escala)). Ni la cola en memoria ni el simulador modelan
+  la ventana de 120.000 mensajes.
+- Que el planner no encole para un proveedor pausado. Hoy sus mensajes se encolan y quedan retenidos o pospuestos; el
+  [plan](entregables/4-plan-de-desarrollo.md#2-etapas) lo pone en la etapa 4, antes de producción.
+- Un perfil de 502 y 504 en el mock de la API interna.
 - Más de una llamada simultánea por proveedor.
-- Ajuste automático de la cantidad de tareas de workers (sección 10, "Cuándo agregar tareas").
-- Reparto de cada slot dentro de su minuto.
+- Ajuste automático de la cantidad de tasks de workers ([sección 5](#cuándo-agregar-tasks), "Cuándo agregar tasks").
+- Reparto de cada slot dentro de sus 57,5 s.
 - Recuperación de slots de días anteriores y replanificación automática de faltantes.
-- Calendario por país o por proveedor.
-- Alarmas y tableros. Las métricas que leen ya se emiten (sección 11); falta crearlos junto con la
-  infraestructura. Los chequeos de salud ya existen en el código (`/health/live`, `/health/ready` y
-  los latidos del worker y del planificador); falta declararlos en las definiciones de tarea.
-- Consumo o reinyección automática de la cola de descartados.
+- Calendario por país, por proveedor o de días hábiles.
+- Alarmas y dashboards. Las métricas que leen ya se emiten ([sección 6](#6-operación-y-seguridad)); falta crearlos junto con la
+  infraestructura. Los chequeos de salud ya existen en el código; falta declararlos en las
+  task definitions.
+- Consumo o reinyección automática de la DLQ.
 - Pruebas de carga. No hay ninguna prueba que corra el flujo completo con 1M de registros.
-- Roles en la API de operaciones: hoy es un único token compartido.
 
-## 15. Cómo comprobar lo que dice este documento
+## 8. Cómo comprobar lo que dice este documento
 
 Hace falta Node 22, pnpm y Docker.
 
@@ -921,13 +575,13 @@ Hace falta Node 22, pnpm y Docker.
 pnpm install
 pnpm gate                # lint, formato, tipos, tests unitarios, build
 pnpm stack:up            # Postgres y ElasticMQ
-pnpm test:integration    # 109 tests contra servicios reales
-pnpm test:e2e            # un día completo, 9 tests
+pnpm test:integration    # adaptadores contra servicios reales
+pnpm test:e2e            # un día completo
 pnpm demo                # el sistema entero en Docker, con fallas por proveedor
 pnpm simulate            # todas las fallas a la vez; verifica I1 a I6
 pnpm simulate -- --preset known-limit-freeze   # el límite conocido de I1
 pnpm feasibility -- --records 1000000 --providers 50 --skew zipf:1.1 --latency-ms 800
 ```
 
-Última corrida de la demo (2026-12-01): 300 de 300 registros en estado terminal, 311 llamadas
-vistas por la API simulada, como máximo una llamada en vuelo por proveedor y 0 violaciones.
+Última corrida de la demo (2026-12-02): 300 de 300 registros en estado terminal, 311 llamadas
+vistas por el mock de la API interna, como máximo una llamada in-flight por proveedor y 0 violaciones.

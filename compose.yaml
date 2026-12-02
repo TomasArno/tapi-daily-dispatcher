@@ -1,0 +1,188 @@
+# Local stack.
+#   pnpm stack:up   starts only the backing services (postgres, elasticmq) for tests and dev.
+#   pnpm demo       builds and starts the whole system: mock API, migrate, planner, 2 workers, ops-api.
+# Host ports are overridable (POSTGRES_PORT, ELASTICMQ_PORT, ...) because a native Postgres may
+# already own 5432. They are published on 127.0.0.1 only: demo credentials never face the network.
+# Containers always talk to each other by service name and container port.
+
+x-app: &app
+  build:
+    context: .
+    args:
+      APP_VERSION: ${APP_VERSION:-local}
+      GIT_SHA: ${GIT_SHA:-local}
+  image: tapi-dispatcher:local
+  restart: unless-stopped
+
+# Shared by every process. The timings are DEMO values (seconds instead of minutes) so the whole
+# day plays out in about a minute; they still satisfy R22: request timeout + 5 s <= lease TTL <=
+# visibility timeout. Production values are the defaults in .env.example.
+x-env: &env
+  DATABASE_URL: postgres://postgres:postgres@postgres:5432/dispatcher
+  SQS_REGION: elasticmq
+  SQS_ENDPOINT: http://elasticmq:9324
+  SQS_QUEUE_URL: http://elasticmq:9324/000000000000/dispatch.fifo
+  INTERNAL_API_BASE_URL: http://mock-api:4000
+  REQUEST_TIMEOUT_MS: '3000'
+  DOWNSTREAM_MAX_DURATION_MS: '4000'
+  LEASE_TTL_MS: '10000'
+  QUEUE_VISIBILITY_TIMEOUT_MS: '30000'
+  RETRY_BASE_DELAY_MS: '2000'
+  RETRY_MIN_DELAY_MS: '500'
+  RETRY_MAX_DELAY_MS: '8000'
+  BREAKER_BASE_OPEN_MS: '3000'
+  BREAKER_MAX_OPEN_MS: '10000'
+  THROTTLE_BASE_PAUSE_MS: '2000'
+  THROTTLE_MAX_PAUSE_MS: '10000'
+  MAX_HOLD_MS: '10000'
+  REQUEUE_GRACE_MS: '20000'
+  STUCK_AFTER_MS: '60000'
+  PLANNER_TICK_MS: '2000'
+  WORKER_CONCURRENCY: '3'
+  WORKER_WAIT_MS: '2000'
+  OPS_API_KEY: ${OPS_API_KEY:-demo-ops-key-0123456789}
+  # The image is built with NODE_ENV=production; this marks the demo as local, which lifts the
+  # production guards (no TLS to Postgres, ElasticMQ endpoint, demo key).
+  DEPLOYMENT_ENV: local
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: dispatcher
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d dispatcher']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  elasticmq:
+    image: softwaremill/elasticmq-native
+    ports:
+      - '127.0.0.1:${ELASTICMQ_PORT:-9324}:9324'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://localhost:9324/?Action=ListQueues || exit 1']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The simulated internal API (spec §12). Admin endpoints: /__admin/stats, /profiles, /reset.
+  mock-api:
+    <<: *app
+    command: ['node', 'dist-tools/main.js']
+    environment:
+      MOCK_API_PORT: '4000'
+      MOCK_API_SEED: ${MOCK_API_SEED:-1}
+    ports:
+      - '127.0.0.1:${MOCK_API_HOST_PORT:-4000}:4000'
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:4000/health || exit 1']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot: schema and queues. Every app service waits for it to finish successfully.
+  migrate:
+    <<: *app
+    restart: 'no'
+    command: ['node', 'dist/entrypoints/cli/migrate.js']
+    environment: *env
+    depends_on:
+      postgres: { condition: service_healthy }
+      elasticmq: { condition: service_healthy }
+
+  # Health checks: the planner and the workers have no HTTP port, so each loop writes a heartbeat
+  # file and the check reads its age (the file carries its own limit). The ops API answers
+  # /health/live. Compose only reports the state; on ECS the same command in the task definition
+  # replaces a hung task. start_period covers the start-up wait for dependencies (up to 30 s).
+  #
+  # Grace periods exceed each process's own shutdown budget, which it logs at start-up as
+  # shutdownBudgetMs (Docker's default is 10 s, after which it kills mid-attempt):
+  #   planner  PLANNER_MAX_RUN_MS + 15 s = 50 + 15 = 65 s
+  #   worker   REQUEST_TIMEOUT_MS + WORKER_WAIT_MS + 15 s = 3 + 2 + 15 = 20 s
+  #   ops-api  15 s
+  planner:
+    <<: *app
+    command: ['node', 'dist/entrypoints/planner/main.js']
+    environment: *env
+    stop_grace_period: 70s
+    healthcheck:
+      test: ['CMD', 'node', 'dist/entrypoints/planner/healthcheck.js']
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # Two replicas on purpose: two workers competing for the same providers is what the lease and
+  # the FIFO groups must withstand.
+  worker:
+    <<: *app
+    command: ['node', 'dist/entrypoints/worker/main.js']
+    environment: *env
+    stop_grace_period: 25s
+    healthcheck:
+      test: ['CMD', 'node', 'dist/entrypoints/worker/healthcheck.js']
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    deploy:
+      replicas: 2
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      mock-api: { condition: service_healthy }
+
+  ops-api:
+    <<: *app
+    command: ['node', 'dist/entrypoints/ops-api/main.js']
+    environment: *env
+    ports:
+      - '127.0.0.1:${OPS_API_HOST_PORT:-8080}:8080'
+    stop_grace_period: 20s
+    # Liveness, not readiness: a database outage must not mark (on ECS: restart) the API. Readiness
+    # (/health/ready) is for the load balancer, which only takes the task out of rotation.
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:8080/health/live || exit 1']
+      interval: 10s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # `docker compose --profile seed run --rm seed [--records N --providers N --skew zipf:1.2 ...]`
+  seed:
+    <<: *app
+    restart: 'no'
+    profiles: [seed]
+    entrypoint: ['node', 'dist/entrypoints/cli/seed.js']
+    command:
+      [
+        '--records',
+        '${SEED_RECORDS:-300}',
+        '--providers',
+        '${SEED_PROVIDERS:-8}',
+        '--skew',
+        '${SEED_SKEW:-zipf:1}',
+        '--truncate',
+      ]
+    environment: *env
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  # `docker compose --profile tools run --rm cli dist/entrypoints/cli/plan.js --through-end-of-day`
+  cli:
+    <<: *app
+    restart: 'no'
+    profiles: [tools]
+    entrypoint: ['node']
+    environment: *env
+    depends_on:
+      migrate: { condition: service_completed_successfully }

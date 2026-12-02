@@ -1,0 +1,22 @@
+# Who reviews what. Replace @OWNER with the GitHub user or team that owns each area before
+# enabling "Require review from Code Owners" in the branch protection of main.
+
+# Default
+*                                   @OWNER
+
+# The invariants live here: a change needs someone who knows the spec.
+/src/dispatch/domain/               @OWNER
+/src/planning/domain/               @OWNER
+/docs/especificacion.md             @OWNER
+/docs/adr/                          @OWNER
+
+# Schema and queue adapters: a mistake here loses or duplicates calls.
+/src/infrastructure/postgres/       @OWNER
+/src/infrastructure/sqs/            @OWNER
+
+# Supply chain and pipeline.
+/.github/                           @OWNER
+/package.json                       @OWNER
+/pnpm-lock.yaml                     @OWNER
+/pnpm-workspace.yaml                @OWNER
+/Dockerfile                         @OWNER

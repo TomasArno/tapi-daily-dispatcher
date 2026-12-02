@@ -1,0 +1,62 @@
+{
+  "name": "tapi-daily-dispatcher",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@12.21.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.tools.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run --project unit",
+    "test:watch": "vitest --project unit",
+    "test:coverage": "vitest run --project unit --coverage",
+    "test:integration": "vitest run --project integration",
+    "test:e2e": "vitest run --project e2e",
+    "gate": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build",
+    "dev:planner": "tsx src/entrypoints/planner/main.ts",
+    "dev:worker": "tsx src/entrypoints/worker/main.ts",
+    "dev:ops": "tsx src/entrypoints/ops-api/main.ts",
+    "dev:mock-api": "tsx tools/mock-internal-api/main.ts",
+    "db:migrate": "tsx src/entrypoints/cli/migrate.ts",
+    "seed": "tsx src/entrypoints/cli/seed.ts",
+    "reconcile": "tsx src/entrypoints/cli/reconcile.ts",
+    "simulate": "tsx tools/simulator/main.ts",
+    "feasibility": "tsx tools/feasibility/main.ts",
+    "stack:up": "docker compose up -d --wait postgres elasticmq",
+    "stack:down": "docker compose down -v",
+    "plan": "tsx src/entrypoints/cli/plan.ts",
+    "demo": "tsx tools/demo/main.ts",
+    "demo:down": "docker compose --profile seed --profile tools down -v"
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "3.1180.0",
+    "fastify": "5.12.8",
+    "pg": "8.23.1",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@stylistic/eslint-plugin": "6.0.1",
+    "@types/aws-lambda": "8.10.164",
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
+    "eslint-plugin-jsdoc": "65.6.2",
+    "fast-check": "4.11.0",
+    "pino-pretty": "13.2.0",
+    "prettier": "3.10.1",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

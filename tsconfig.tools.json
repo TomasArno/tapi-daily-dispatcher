@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "tools/mock-internal-api",
+    "outDir": "dist-tools",
+    "declaration": false,
+    "sourceMap": true,
+    "allowJs": false
+  },
+  "include": ["tools/mock-internal-api"],
+  "exclude": ["**/*.spec.ts"]
+}

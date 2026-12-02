@@ -1,0 +1,7 @@
+allowBuilds:
+  esbuild: true
+
+# Supply chain: do not resolve a version published less than a day ago (in minutes). Most
+# malicious releases are found and pulled within hours. pnpm also checks the lockfile against it,
+# so a lockfile that slipped one in fails `pnpm install`.
+minimumReleaseAge: 1440

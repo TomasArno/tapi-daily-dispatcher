@@ -52,7 +52,7 @@ describe('describeError', () => {
     ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [redacted]'],
     ['GET /x?id=1&token=abc123&y=2', 'GET /x?id=1&token=[redacted]&y=2'],
     ['GET /x?apiKey=k1', 'GET /x?apiKey=[redacted]'],
-    ['aws_secret_access_key=wJalr/XUtn+FEMI', 'aws_secret_access_key=[redacted]'],
+    ['aws_secret_access_key=wJalr/XUtn+FEMI', 'aws_secret_access_key=[redacted]'], // gitleaks:allow
     [
       'POST /token client_id=app&client_secret=s3cr3t',
       'POST /token client_id=app&client_secret=[redacted]',

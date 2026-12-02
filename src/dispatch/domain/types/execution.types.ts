@@ -1,4 +1,5 @@
 import type { BusinessDate, ProviderId, RecordId } from '../../../shared/kernel/index.js';
+import type { EXECUTION_COMMAND } from '../constants/execution.constants.js';
 import type { CallOutcomeKind } from './call-outcome.types.js';
 import type { Verdict } from './classify-outcome.types.js';
 import type {
@@ -6,6 +7,9 @@ import type {
   ExecutionResult,
   ExecutionSnapshot,
 } from './execution-snapshot.types.js';
+
+/** Name of a command of the `Execution` aggregate, as reported in transition errors. */
+export type ExecutionCommand = (typeof EXECUTION_COMMAND)[keyof typeof EXECUTION_COMMAND];
 
 /** What finishing an attempt records: how the call ended and how it was classified. */
 export interface AttemptCompletion {

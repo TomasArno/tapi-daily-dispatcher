@@ -212,15 +212,38 @@ export function checkI4(calls: readonly ApiCall[], calendar: BusinessCalendar): 
 }
 
 /**
- * I5 holds right after ReconcileDay. Every record of the catalog has a terminal execution or is in the
- * report's missing list, every execution of the date is terminal, and the report's count matches
- * what the observer saw. Afterwards nothing of that date may be created or left open.
+ * True when the execution's latest save up to `at` is an attempt that started less than a lease
+ * TTL earlier. ReconcileDay leaves such an attempt open on purpose, because its call may still
+ * answer; the end-of-run check still requires it to finish.
+ */
+function hasLiveAttempt(
+  saves: readonly SaveEvent[],
+  id: ExecutionId,
+  at: number,
+  leaseTtlMs: number,
+): boolean {
+  const latest = saves.filter((save) => save.id === id && save.at <= at).at(-1)?.next;
+  const startedAt = latest?.attempts.at(-1)?.startedAt;
+
+  return (
+    latest?.status === EXECUTION_STATUS.IN_PROGRESS &&
+    startedAt !== undefined &&
+    at - startedAt < leaseTtlMs
+  );
+}
+
+/**
+ * I5 holds right after ReconcileDay. Every record of the catalog has a terminal execution or is in
+ * one of the report's lists of records without one (missing or unprocessed), every execution of
+ * the date is terminal unless its attempt is younger than a lease, and the report's counts add up
+ * to what the observer saw. Afterwards nothing of that date may be created or left open.
  */
 export function checkI5(
   dates: readonly BusinessDate[],
   reconciles: readonly ReconcileObservation[],
   saves: readonly SaveEvent[],
   finalStates: ReadonlyMap<ExecutionId, ExecutionSnapshot>,
+  leaseTtlMs: number,
 ): InvariantResult {
   const violations = new Collector();
   let checked = 0;
@@ -236,7 +259,11 @@ export function checkI5(
 
     reconciledAt.set(date, observation.at);
     const { report, statuses } = observation;
-    const reported = new Set<string>(report.missing.sampleIds);
+    const reported = new Set<string>([
+      ...report.missing.sampleIds,
+      ...report.unprocessed.sampleIds,
+    ]);
+    const reportedCount = report.missing.count + report.unprocessed.count;
     let withoutExecution = 0;
 
     for (const id of observation.catalog) {
@@ -251,13 +278,20 @@ export function checkI5(
     }
 
     for (const [id, status] of statuses) {
-      if (!isTerminalStatus(status))
+      const liveAttempt = hasLiveAttempt(
+        saves,
+        executionIdOf(id, date),
+        observation.at,
+        leaseTtlMs,
+      );
+
+      if (!isTerminalStatus(status) && !liveAttempt)
         violations.add(`${date}: ${id} left ${status} after reconciliation`);
     }
 
-    if (report.missing.count !== withoutExecution) {
+    if (reportedCount !== withoutExecution) {
       violations.add(
-        `${date}: report says ${report.missing.count} missing, the observer counts ${withoutExecution}`,
+        `${date}: report says ${reportedCount} without execution, the observer counts ${withoutExecution}`,
       );
     }
   }

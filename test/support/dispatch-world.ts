@@ -1,6 +1,10 @@
 import type { QueryRecord } from '../../src/catalog/index.js';
-import type { DispatchPolicy, ExecutionMessage } from '../../src/dispatch/index.js';
-import { DEFAULT_DISPATCH_POLICY } from '../../src/dispatch/index.js';
+import type {
+  DispatchPolicy,
+  ExecutionMessage,
+  ProviderHealthStore,
+} from '../../src/dispatch/index.js';
+import { BLOCK_REASON, DEFAULT_DISPATCH_POLICY } from '../../src/dispatch/index.js';
 import {
   CapturingLogger,
   CapturingMetrics,
@@ -79,3 +83,14 @@ export function message(
 
 /** Brands a raw string as a record id, for scenarios that build ids by hand. */
 export const rid = (raw: string): RecordId => toRecordId(raw);
+
+/** Blocks a provider until `until` the way a 429 does, so a test can start from a paused provider. */
+export async function throttleProvider(
+  health: ProviderHealthStore,
+  provider: ProviderId,
+  until: number,
+): Promise<void> {
+  const current = await health.get(provider);
+
+  await health.save({ ...current, blockedUntil: until, blockReason: BLOCK_REASON.THROTTLED });
+}

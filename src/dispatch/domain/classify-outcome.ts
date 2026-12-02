@@ -5,11 +5,12 @@ import {
   ANSWERED_NON_RETRYABLE,
   AUTH_FAILURE_STATUSES,
   BACKOFF_STATUSES,
+  GATEWAY_FAILURE_STATUSES,
   NON_RETRYABLE_NO_EFFECT,
   RECORD_FAILURE,
   RETRYABLE_CLIENT_STATUSES,
   SUCCESS,
-  TIMEOUT_FAILURE,
+  UNKNOWN_RESULT_FAILURE,
 } from './constants/classify-outcome.constants.js';
 import type { OutcomeClass } from './types/classify-outcome.types.js';
 import { HEALTH_EFFECT_KIND, OUTCOME_SCOPE, VERDICT } from './constants/outcome-class.constants.js';
@@ -27,7 +28,7 @@ function providerPause(retryAfterMs: number | null): OutcomeClass {
 export function classifyOutcome(outcome: CallOutcome): OutcomeClass {
   switch (outcome.kind) {
     case CALL_OUTCOME_KIND.TIMEOUT:
-      return TIMEOUT_FAILURE;
+      return UNKNOWN_RESULT_FAILURE;
     case CALL_OUTCOME_KIND.NETWORK_ERROR:
       return RECORD_FAILURE;
     case CALL_OUTCOME_KIND.INVALID_REQUEST:
@@ -48,8 +49,10 @@ function classifyStatus(status: number, retryAfterMs: number | null): OutcomeCla
   if (AUTH_FAILURE_STATUSES.has(status)) return providerPause(null);
   if (RETRYABLE_CLIENT_STATUSES.has(status)) return RECORD_FAILURE;
   if (BACKOFF_STATUSES.has(status)) return providerPause(retryAfterMs);
+  // The gateway answered for a lambda that may still be working on the request.
+  if (GATEWAY_FAILURE_STATUSES.has(status)) return UNKNOWN_RESULT_FAILURE;
   if (isStatusInClass(status, HTTP_STATUS_CLASS.CLIENT_ERROR)) return ANSWERED_NON_RETRYABLE;
 
-  // 5xx and anything outside the table: retrying is the safe default, never `failed`.
+  // Other 5xx and anything outside the table: retrying is the safe default, never `failed`.
   return RECORD_FAILURE;
 }

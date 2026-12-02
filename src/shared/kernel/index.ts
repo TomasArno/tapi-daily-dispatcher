@@ -31,11 +31,7 @@ export {
   DEPENDENCY_PROBLEM,
   DEPENDENCY_STATUS,
 } from './constants/dependency-check.constants.js';
-export type {
-  DependencyProblem,
-  DependencyStatus,
-  DependencyStatusName,
-} from './types/dependency-check.types.js';
+export type { DependencyProblem, DependencyStatus } from './types/dependency-check.types.js';
 export { ERROR_LOG_LIMIT } from './constants/describe-error.constants.js';
 export { boundedMessage, describeError } from './describe-error.js';
 export type { ErrorLogFields } from './types/describe-error.types.js';

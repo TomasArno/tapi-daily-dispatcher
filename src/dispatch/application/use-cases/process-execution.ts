@@ -1,5 +1,5 @@
 import type { QueryRecord } from '../../../catalog/index.js';
-import { METRIC, executionIdOf } from '../../../shared/kernel/index.js';
+import { METRIC, describeError, executionIdOf } from '../../../shared/kernel/index.js';
 import type { ProviderId } from '../../../shared/kernel/index.js';
 import { CALL_OUTCOME_KIND } from '../../domain/constants/call-outcome.constants.js';
 import type { CallOutcome } from '../../domain/types/call-outcome.types.js';
@@ -10,6 +10,7 @@ import { deliveryLogFields, queuedMessageOf } from '../../domain/execution-messa
 import { EXECUTION_STATUS } from '../../domain/constants/execution-status.constants.js';
 import { applyCallEffect, isProviderPaused } from '../../domain/provider-health.js';
 import type { CallTiming, ProviderHealth } from '../../domain/types/provider-health.types.js';
+import type { ProviderLease } from '../../domain/types/provider-lease.types.js';
 import { DISPOSITION_KIND, SAVE_RESULT_KIND } from '../constants/port-results.constants.js';
 import type { Delivery, Disposition } from '../ports/execution-inbox.js';
 import {
@@ -21,9 +22,11 @@ import type {
   AttemptCheck,
   Context,
   EndedOutcome,
+  LeasedAttempt,
   MessageOutcome,
   ProcessExecutionDeps,
 } from './types/process-execution.types.js';
+import { coolInterruptedProvider } from './cool-interrupted-provider.js';
 import { responseResult } from './response-result.js';
 import { retryScheduleFor } from './retry-schedule.js';
 import { updateProviderHealth } from './update-provider-health.js';
@@ -117,6 +120,11 @@ export class ProcessExecution {
       );
     }
 
+    // The interrupted call may still be running in the API. Its provider rests before the retry
+    // is released, or the next message of the group could call it at once.
+    if (!(await coolInterruptedProvider(this.deps, execution, now)))
+      return this.hold(ctx, MESSAGE_OUTCOME.STALE_VERSION, this.deps.policy.staleHoldMs);
+
     const health = await this.deps.health.get(ctx.message.provider);
 
     execution.recoverInterrupted(now, this.schedule(ctx, execution.attemptsStarted, now, health));
@@ -169,10 +177,31 @@ export class ProcessExecution {
       return this.hold(ctx, MESSAGE_OUTCOME.LEASE_CONFLICT, policy.leaseConflictHoldMs);
 
     try {
-      return await this.attempt(ctx, execution, record, health);
+      return await this.attempt(ctx, { execution, record, health, lease });
     } finally {
-      await this.deps.leases.release(lease);
+      await this.release(ctx, lease);
     }
+  }
+
+  /**
+   * Frees the lease after the attempt. A failure is only logged, because the lease expires by
+   * itself. Thrown from the `finally`, it would replace the disposition of an attempt that is
+   * already saved, and the message would come back instead of being acked.
+   */
+  private async release(ctx: Context, lease: ProviderLease): Promise<void> {
+    try {
+      await this.deps.leases.release(lease);
+    } catch (error) {
+      this.deps.logger.warn('provider lease release failed', {
+        ...ctx.log,
+        ...describeError(error),
+      });
+    }
+  }
+
+  /** True while the lease outlives a call that starts at `at` and runs to its timeout (I1). */
+  private coversCall(lease: ProviderLease, at: number): boolean {
+    return lease.expiresAt - at >= this.deps.policy.requestTimeoutMs;
   }
 
   /**
@@ -205,15 +234,12 @@ export class ProcessExecution {
 
   /**
    * Runs one attempt while holding the provider lease: opens it, saves it, makes the call and
-   * records what came back. Each deadline check sits as close to the call as it can, so no call
-   * starts after the day is over (I4).
+   * records what came back. The deadline and the lease are checked twice, before the attempt is
+   * opened and again right before sending, so no call starts after the day is over (I4) or with a
+   * lease that could expire while it is in flight (I1).
    */
-  private async attempt(
-    ctx: Context,
-    execution: Execution | null,
-    record: QueryRecord,
-    health: ProviderHealth,
-  ): Promise<Disposition> {
+  private async attempt(ctx: Context, held: LeasedAttempt): Promise<Disposition> {
+    const { execution, record, health, lease } = held;
     const { policy } = this.deps;
     const { message } = ctx;
     const startedAt = this.deps.clock.now();
@@ -224,6 +250,11 @@ export class ProcessExecution {
 
       return this.end(ctx, execution, MESSAGE_OUTCOME.EXPIRED, (e) => e.expire(startedAt));
     }
+
+    // Too little of the lease is left for a whole call. No attempt is opened and the message
+    // comes back to take a fresh lease, as when the lease could not be taken.
+    if (!this.coversCall(lease, startedAt))
+      return this.hold(ctx, MESSAGE_OUTCOME.LEASE_CONFLICT, policy.leaseConflictHoldMs);
 
     const started = await this.deps.executions.save(this.open(ctx, execution, startedAt));
 
@@ -238,6 +269,18 @@ export class ProcessExecution {
       started.execution.expire(callStartedAt);
 
       return this.persistThenAck(ctx, started.execution, MESSAGE_OUTCOME.EXPIRED);
+    }
+
+    // The save ate into the lease. The attempt is already open, so it ends as interrupted and
+    // its retry is scheduled. Nothing was sent, so the provider does not rest. The attempt still
+    // counts: a store that slow on every save would use up the record's attempts without a call.
+    if (!this.coversCall(lease, callStartedAt)) {
+      started.execution.recoverInterrupted(
+        callStartedAt,
+        this.schedule(ctx, message.attempt, callStartedAt, health),
+      );
+
+      return this.persistThenAck(ctx, started.execution, MESSAGE_OUTCOME.LEASE_EXPIRING);
     }
 
     const outcome = await this.deps.api.call({

@@ -21,12 +21,18 @@ export const POLL_INTERVAL_MS = 3_000;
 export const BASE_SERVICES = ['postgres', 'elasticmq', 'mock-api'];
 
 /** Services started once the catalog is seeded. */
-export const DAY_SERVICES = ['ops-api', 'planner', 'worker'];
+export const DAY_SERVICES = ['planner', 'worker'];
 
 export const MOCK_TABLE_HEADER = 'provider      calls  maxInFlight  violations  byStatus';
 
-/** How the ops API is named in the error raised when it answers with an unexpected status. */
-export const OPS_API_LABEL = 'ops API';
+/** How the demo's connection is named in `pg_stat_activity`. */
+export const DEMO_APPLICATION_NAME = 'demo';
+
+/** Connections the demo opens: SummarizeDay runs its two aggregate queries in parallel. */
+export const DEMO_POOL_SIZE = 2;
+
+/** The compose stack leaves BUSINESS_DAY_START_OFFSET_MINUTES at its default: days start at 00:00 UTC. */
+export const STACK_DAY_START_OFFSET_MINUTES = 0;
 
 /** Entrypoint of the planner CLI inside the `cli` service. */
 export const CLI_PLAN = 'dist/entrypoints/cli/plan.js';

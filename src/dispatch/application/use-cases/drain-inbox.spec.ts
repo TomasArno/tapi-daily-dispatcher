@@ -13,12 +13,12 @@ function drain(
     processor: { execute: decide },
     logger: world.logger,
     metrics: world.metrics,
-    options: { maxMessages: 10, waitMs: 0 },
+    options: { waitMs: 0 },
   });
 }
 
 describe('DrainInbox', () => {
-  it('processes every received message in parallel and acks the ones marked ack', async () => {
+  it('takes one message per step and acks it', async () => {
     const world = dispatchWorld();
 
     await world.queue.enqueue([
@@ -26,14 +26,48 @@ describe('DrainInbox', () => {
       queuedMessageOf(message('b', { provider: GLOBEX })),
     ]);
     const seen: string[] = [];
-    const count = await drain(world, (d) => {
+    const lane = drain(world, (d) => {
       seen.push(d.message.recordId);
 
       return Promise.resolve({ kind: 'ack' });
-    }).runOnce();
+    });
 
-    expect(count).toBe(2);
-    expect(seen.sort()).toEqual(['a', 'b']);
+    expect(await lane.runOnce()).toBe(1);
+    expect(seen).toEqual(['a']);
+    expect(world.queue.pendingCount()).toBe(1);
+    expect(await lane.runOnce()).toBe(1);
+    expect(world.queue.pendingCount()).toBe(0);
+  });
+
+  it('lets a second lane finish while the first is still in a slow call', async () => {
+    const world = dispatchWorld();
+
+    await world.queue.enqueue([
+      queuedMessageOf(message('slow')),
+      queuedMessageOf(message('fast-1', { provider: GLOBEX })),
+      queuedMessageOf(message('fast-2', { provider: GLOBEX })),
+    ]);
+    let finishSlow = (): void => undefined;
+    const slowCall = new Promise<void>((resolve) => {
+      finishSlow = resolve;
+    });
+    const done: string[] = [];
+    const lane = drain(world, async (d) => {
+      if (d.message.recordId === 'slow') await slowCall;
+
+      done.push(d.message.recordId);
+
+      return { kind: 'ack' };
+    });
+    const first = lane.runOnce();
+
+    // The other lane settles two messages of another provider and never waits for the slow call.
+    expect(await lane.runOnce()).toBe(1);
+    expect(await lane.runOnce()).toBe(1);
+    expect(done).toEqual(['fast-1', 'fast-2']);
+
+    finishSlow();
+    expect(await first).toBe(1);
     expect(world.queue.pendingCount()).toBe(0);
   });
 

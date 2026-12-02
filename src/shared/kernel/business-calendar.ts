@@ -25,11 +25,6 @@ export function businessCalendar(offsetMinutes: number): BusinessCalendar {
   return {
     offsetMinutes,
     businessDateOf: (now) => businessDateOfEpochDay(epochDayAt(now)),
-    slotOf: (now) => {
-      const sinceStart = now - offsetMs - epochDayAt(now) * MS_PER_DAY;
-
-      return Math.floor(sinceStart / MS_PER_MINUTE);
-    },
     startOf,
     deadlineOf: (date) => startOf(date) + MS_PER_DAY,
   };

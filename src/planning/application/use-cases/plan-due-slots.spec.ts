@@ -11,19 +11,36 @@ import {
 import type { CatalogPage } from '../../../catalog/index.js';
 import type { ExecutionMessage } from '../../../dispatch/index.js';
 import { InMemoryQueryCatalog } from '../../../infrastructure/in-memory/index.js';
-import { METRIC, toProviderId } from '../../../shared/kernel/index.js';
-import { slotOfRecord } from '../../domain/slots.js';
+import { METRIC, toBusinessDate, toProviderId } from '../../../shared/kernel/index.js';
+import { START_OF_DAY_MARK } from '../../domain/constants/planner-mark.constants.js';
+import { MAX_SLOTS_PER_RUN, SLOT_INTERVAL_MS } from '../../domain/constants/slots.constants.js';
+import { daySlotOf, slotOfRecord } from '../../domain/slots.js';
 import { PlanDueSlots } from './plan-due-slots.js';
 
 const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
-/** First `count` ids of the form "r-<n>" whose slot is `slot`. */
+/** First `count` ids of the form "r-<n>" that take slot `slot` on TODAY. */
 function idsInSlot(slot: number, count: number): string[] {
   const ids: string[] = [];
 
-  for (let n = 0; ids.length < count; n++) if (slotOfRecord(`r-${n}`) === slot) ids.push(`r-${n}`);
+  for (let n = 0; ids.length < count; n++)
+    if (daySlotOf(slotOfRecord(`r-${n}`), TODAY) === slot) ids.push(`r-${n}`);
 
   return ids;
+}
+
+/** One id of the form "r-<n>" for each slot from 0 to `last` on TODAY, found in a single pass. */
+function oneIdPerSlot(last: number): string[] {
+  const bySlot = new Map<number, string>();
+
+  for (let n = 0; bySlot.size <= last; n++) {
+    const slot = daySlotOf(slotOfRecord(`r-${n}`), TODAY);
+
+    if (slot <= last && !bySlot.has(slot)) bySlot.set(slot, `r-${n}`);
+  }
+
+  return Array.from({ length: last + 1 }, (_, slot) => bySlot.get(slot) ?? '');
 }
 
 function planner(world: DispatchWorld, options: { pageSize?: number; maxRunMs?: number } = {}) {
@@ -83,7 +100,7 @@ describe('PlanDueSlots', () => {
 
     expect(messages.map((m) => m.recordId).sort()).toEqual([due0, due2].sort());
     expect(messages.every((m) => m.attempt === 1 && m.businessDate === TODAY)).toBe(true);
-    expect(await world.plannerState.get(TODAY)).toBe(2);
+    expect(await world.plannerState.get(TODAY)).toEqual({ lastPlannedSlot: 2, cursor: null });
   });
 
   it('continues from the mark on the next tick and does nothing when caught up', async () => {
@@ -213,5 +230,111 @@ describe('PlanDueSlots', () => {
     const run = await planner(world).execute();
 
     expect(run).toMatchObject({ date: '2026-12-01', fromSlot: 0, lastPlannedSlot: 0 });
+  });
+
+  it('makes the last slot due an hour before the day ends', async () => {
+    const world = dispatchWorld({ startAt: DAY_START + 1439 * SLOT_INTERVAL_MS - 1 });
+    const [last] = idsInSlot(1439, 1);
+
+    if (last) world.catalog.upsert(record(last));
+
+    await world.plannerState.advance(TODAY, START_OF_DAY_MARK, {
+      lastPlannedSlot: 1435,
+      cursor: null,
+    });
+
+    expect(await planner(world).execute()).toMatchObject({ lastPlannedSlot: 1438, enqueued: 0 });
+    world.clock.set(DAY_START + 23 * HOUR - 1);
+    expect(await planner(world).execute()).toMatchObject({
+      lastPlannedSlot: 1439,
+      enqueued: 1,
+      stoppedBy: 'caught_up',
+    });
+  });
+
+  it('spreads a backlog over several runs without skipping a slot', async () => {
+    const world = dispatchWorld({ startAt: DAY_START + 14 * HOUR });
+    const due = Math.floor((14 * HOUR) / SLOT_INTERVAL_MS);
+    const ids = oneIdPerSlot(due);
+
+    for (const id of ids) world.catalog.upsert(record(id));
+
+    const first = await planner(world).execute();
+
+    expect(first).toMatchObject({
+      lastPlannedSlot: MAX_SLOTS_PER_RUN - 1,
+      enqueued: MAX_SLOTS_PER_RUN,
+      stoppedBy: 'run_limit',
+    });
+    // The lag gauge still reports the real distance to the slot that is due.
+    expect(world.metrics.lastGauge(METRIC.PLANNING_LAG_SLOTS)).toBe(due - MAX_SLOTS_PER_RUN + 1);
+
+    let enqueued = first.enqueued;
+
+    for (let run = 1; run * MAX_SLOTS_PER_RUN <= due; run++)
+      enqueued += (await planner(world).execute()).enqueued;
+
+    expect(await world.plannerState.get(TODAY)).toEqual({ lastPlannedSlot: due, cursor: null });
+    expect(enqueued).toBe(ids.length);
+    expect((await drainMessages(world)).map((m) => m.recordId).sort()).toEqual([...ids].sort());
+  });
+
+  it('plans the whole backlog in one run once the planning window is over', async () => {
+    const world = dispatchWorld({ startAt: DAY_START + 23 * HOUR });
+    const ids = oneIdPerSlot(40);
+
+    for (const id of ids) world.catalog.upsert(record(id));
+
+    expect(await planner(world).execute()).toMatchObject({
+      fromSlot: 0,
+      lastPlannedSlot: 1439,
+      enqueued: ids.length,
+      stoppedBy: 'caught_up',
+    });
+  });
+
+  it('resumes inside a slot from the cursor it stopped at', async () => {
+    const world = dispatchWorld({ startAt: DAY_START });
+    const slowCatalog = new (class extends InMemoryQueryCatalog {
+      override listBySlot(
+        slot: number,
+        cursor: string | null,
+        limit: number,
+      ): Promise<CatalogPage> {
+        world.clock.advance(400);
+
+        return super.listBySlot(slot, cursor, limit);
+      }
+    })();
+    const ids = idsInSlot(0, 5);
+
+    for (const id of ids) slowCatalog.upsert(record(id));
+
+    const plan = new PlanDueSlots({
+      ...world,
+      catalog: slowCatalog,
+      options: { pageSize: 2, maxRunMs: 500 },
+    });
+    const first = await plan.execute();
+
+    expect(first).toMatchObject({ lastPlannedSlot: -1, enqueued: 4, stoppedBy: 'time_budget' });
+    expect((await world.plannerState.get(TODAY)).cursor).not.toBeNull();
+
+    const second = await plan.execute();
+
+    expect(second).toMatchObject({ fromSlot: 0, lastPlannedSlot: 0, enqueued: 1 });
+    expect((await drainMessages(world)).map((m) => m.recordId).sort()).toEqual([...ids].sort());
+  });
+
+  it('gives a record a different slot on the next date', async () => {
+    const world = dispatchWorld({ startAt: DAY_START + 24 * HOUR + 30 * MINUTE });
+    const [id] = idsInSlot(0, 1);
+
+    if (!id) throw new Error('no id');
+
+    world.catalog.upsert(record(id));
+    // Half an hour into the next date the record's slot of TODAY (0) is due, but not its own.
+    expect(daySlotOf(slotOfRecord(id), toBusinessDate('2026-12-01'))).toBe(889);
+    expect(await planner(world).execute()).toMatchObject({ date: '2026-12-01', enqueued: 0 });
   });
 });

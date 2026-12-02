@@ -1,12 +1,15 @@
 import { z } from 'zod';
 import {
   INTEGER,
-  KNOWN_DEMO_OPS_API_KEYS,
   AWS_ONLY_PROCESSES,
   DEPLOYMENT_ENV_KEY,
+  HTTPS_PROTOCOL,
+  LIBPQ_COMPAT_ON,
+  LIBPQ_COMPAT_PARAM,
   LOCAL_DEPLOYMENT,
   NODE_ENV_KEY,
   PRODUCTION_ENV,
+  PRODUCTION_PROBLEM,
   SECTION,
   SSL_MODE_PARAM,
   TLS_ENFORCING_SSL_MODES,
@@ -26,15 +29,40 @@ export const int = (fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER) =>
     .pipe(z.number().int('must be an integer').min(min).max(max))
     .default(fallback);
 
-/** True when the Postgres URL asks for an enforced TLS mode; an unparsable URL counts as not. */
-function requiresTls(databaseUrl: string): boolean {
+/** Parses a URL from the environment, or null when the text is not one. */
+function parseUrl(text: string): URL | null {
   try {
-    const mode = new URL(databaseUrl).searchParams.get(SSL_MODE_PARAM);
-
-    return mode !== null && TLS_ENFORCING_SSL_MODES.includes(mode);
+    return new URL(text);
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** True when the Postgres URL asks for an enforced TLS mode; an unparsable URL counts as not. */
+function requiresTls(databaseUrl: URL | null): boolean {
+  const mode = databaseUrl?.searchParams.get(SSL_MODE_PARAM) ?? null;
+
+  return mode !== null && TLS_ENFORCING_SSL_MODES.includes(mode);
+}
+
+/** What production refuses in the Postgres URL: no enforced TLS, or TLS that skips the certificate. */
+function databaseProblems(databaseUrl: URL | null): string[] {
+  const skipsCertificate = databaseUrl?.searchParams.get(LIBPQ_COMPAT_PARAM) === LIBPQ_COMPAT_ON;
+
+  return [
+    ...(requiresTls(databaseUrl) ? [] : [PRODUCTION_PROBLEM.DATABASE_WITHOUT_TLS]),
+    ...(skipsCertificate ? [PRODUCTION_PROBLEM.DATABASE_LIBPQ_COMPAT] : []),
+  ];
+}
+
+/**
+ * The internal API carries record bodies and provider answers, so production calls it over TLS.
+ * A missing or unparsable URL is left to the schema, which already reports it.
+ */
+function internalApiProblems(baseUrl: URL | null): string[] {
+  return baseUrl === null || baseUrl.protocol === HTTPS_PROTOCOL
+    ? []
+    : [PRODUCTION_PROBLEM.INTERNAL_API_NOT_HTTPS];
 }
 
 /**
@@ -48,9 +76,8 @@ function guardsProduction(processName: string, env: Readonly<Record<string, stri
 }
 
 /**
- * Production-only checks for the variables of one section. A local SQS
- * emulator endpoint, a demo ops key or a Postgres URL without enforced TLS must not reach
- * production. Messages name the variable and never echo its value.
+ * Production-only checks for the variables of one section. A local SQS emulator endpoint, a
+ * Postgres URL without verified TLS or an internal API over plain HTTP must not reach production.
  */
 export function productionProblems(
   processName: string,
@@ -60,19 +87,10 @@ export function productionProblems(
   if (!guardsProduction(processName, env)) return [];
 
   const checks: Record<Section, () => string[]> = {
-    [SECTION.DATABASE]: () =>
-      requiresTls(env.DATABASE_URL ?? '')
-        ? []
-        : ['DATABASE_URL: must set sslmode=require, verify-ca or verify-full in production'],
+    [SECTION.DATABASE]: () => databaseProblems(parseUrl(env.DATABASE_URL ?? '')),
     [SECTION.SQS]: () =>
-      env.SQS_ENDPOINT === undefined
-        ? []
-        : ['SQS_ENDPOINT: must be unset in production (the AWS SDK resolves the real endpoint)'],
-    [SECTION.OPS]: () =>
-      KNOWN_DEMO_OPS_API_KEYS.includes(env.OPS_API_KEY ?? '')
-        ? ['OPS_API_KEY: must not be a known demo key in production']
-        : [],
-    [SECTION.INTERNAL_API]: () => [],
+      env.SQS_ENDPOINT === undefined ? [] : [PRODUCTION_PROBLEM.SQS_ENDPOINT_SET],
+    [SECTION.INTERNAL_API]: () => internalApiProblems(parseUrl(env.INTERNAL_API_BASE_URL ?? '')),
     [SECTION.PLANNER]: () => [],
     [SECTION.WORKER]: () => [],
   };

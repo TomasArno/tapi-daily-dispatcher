@@ -42,6 +42,19 @@ describe('validateDispatchPolicy', () => {
     expect(result.ok).toBe(true);
   });
 
+  it.each([30_000, 29_999])('rejects a downstream duration of %i with a 30 s timeout', (ms) => {
+    const result = validateDispatchPolicy({
+      ...DEFAULT_DISPATCH_POLICY,
+      requestTimeoutMs: 30_000,
+      downstreamMaxDurationMs: ms,
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: ['downstreamMaxDurationMs must be > requestTimeoutMs'],
+    });
+  });
+
   it('rejects declaring an attempt stuck before its lease could have expired', () => {
     const result = validateDispatchPolicy({ ...DEFAULT_DISPATCH_POLICY, stuckAfterMs: 1_000 });
 

@@ -63,7 +63,8 @@ describe('SummarizeDay', () => {
       totalExecutions: 2,
       withoutExecution: 2,
       byStatus: { in_progress: 1, expired: 1 },
-      completionRate: 1 / 4,
+      // The expired execution counts as expected work that did not complete.
+      completionRate: 0,
     });
     expect(summary.byProvider).toEqual([
       expect.objectContaining({

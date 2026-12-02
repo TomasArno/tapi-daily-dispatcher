@@ -33,9 +33,3 @@ export interface PlanRun {
   readonly invalidRows: number;
   readonly stoppedBy: (typeof PLAN_STOP_REASON)[keyof typeof PLAN_STOP_REASON];
 }
-
-/** Counts of one planned slot. */
-export interface SlotCounts {
-  readonly enqueued: number;
-  readonly invalidRows: number;
-}

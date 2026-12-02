@@ -57,8 +57,8 @@ describe('queuedMessageOf', () => {
     };
 
     expect(queuedMessageOf(message)).toMatchObject({
-      groupKey: 'Mercado Pago',
-      dedupKey: 'Mercado%20Pago%201:2026-11-30:1:Mercado%20Pago',
+      groupKey: 'mercado pago',
+      dedupKey: 'Mercado%20Pago%201:2026-11-30:1:mercado%20pago',
     });
   });
 });

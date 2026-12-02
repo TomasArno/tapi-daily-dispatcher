@@ -1,4 +1,4 @@
-import { rateOf, terminalCount } from '../../domain/day-report.js';
+import { completedCount, rateOf } from '../../domain/day-report.js';
 import type { DaySummary } from '../../domain/types/day-report.types.js';
 import type { BusinessDate } from '../../../shared/kernel/index.js';
 import type { SummarizeDayDeps } from './types/summarize-day.types.js';
@@ -11,8 +11,9 @@ function byProviderId(a: { readonly provider: string }, b: { readonly provider: 
 }
 
 /**
- * Read-only counterpart of ReconcileDay for frequent polling (ops API GET): two aggregate queries,
- * never a catalog scan, never a write. Expiring and the exact missing list stay in ReconcileDay.
+ * Read-only counterpart of ReconcileDay for frequent polling, such as the demo waiting for its
+ * day to finish: two aggregate queries, never a catalog scan, never a write. Expiring and the
+ * exact missing list stay in ReconcileDay.
  */
 export class SummarizeDay {
   constructor(private readonly deps: SummarizeDayDeps) {}
@@ -34,7 +35,7 @@ export class SummarizeDay {
       totalExecutions: summary.total,
       withoutExecution: Math.max(0, totalRecords - summary.total),
       byStatus: summary.byStatus,
-      completionRate: rateOf(terminalCount(summary.byStatus), expected),
+      completionRate: rateOf(completedCount(summary.byStatus), expected),
       byProvider: [...summary.byProvider]
         .sort(byProviderId)
         .map((p) => ({ provider: p.provider, byStatus: p.counts })),

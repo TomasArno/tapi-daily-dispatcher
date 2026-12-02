@@ -21,7 +21,6 @@
     "gate": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test && pnpm build",
     "dev:planner": "tsx src/entrypoints/planner/main.ts",
     "dev:worker": "tsx src/entrypoints/worker/main.ts",
-    "dev:ops": "tsx src/entrypoints/ops-api/main.ts",
     "dev:mock-api": "tsx tools/mock-internal-api/main.ts",
     "db:migrate": "tsx src/entrypoints/cli/migrate.ts",
     "seed": "tsx src/entrypoints/cli/seed.ts",

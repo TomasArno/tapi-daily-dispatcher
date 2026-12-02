@@ -30,8 +30,11 @@ export const RECORD_FAILURE: OutcomeClass = {
   healthEffect: { kind: HEALTH_EFFECT_KIND.RECORD_FAILURE, cooldown: false },
 };
 
-/** A timeout. A record failure that also rests the provider until its lambdas surely stopped. */
-export const TIMEOUT_FAILURE: OutcomeClass = {
+/**
+ * A call whose result is unknown: our timeout, or a gateway that gave up first (502, 504). The
+ * API's lambdas may still be running, so the provider also rests until they surely stopped.
+ */
+export const UNKNOWN_RESULT_FAILURE: OutcomeClass = {
   ...RECORD_FAILURE,
   healthEffect: { kind: HEALTH_EFFECT_KIND.RECORD_FAILURE, cooldown: true },
 };
@@ -46,6 +49,15 @@ export const AUTH_FAILURE_STATUSES: ReadonlySet<number> = new Set([
 export const RETRYABLE_CLIENT_STATUSES: ReadonlySet<number> = new Set([
   HTTP_STATUS.REQUEST_TIMEOUT,
   HTTP_STATUS.TOO_EARLY,
+]);
+
+/**
+ * Answers written by a gateway in front of the API (502, 504). An API Gateway cuts the request
+ * before our own timeout does and the lambda behind it keeps running.
+ */
+export const GATEWAY_FAILURE_STATUSES: ReadonlySet<number> = new Set([
+  HTTP_STATUS.BAD_GATEWAY,
+  HTTP_STATUS.GATEWAY_TIMEOUT,
 ]);
 
 /** Answers that ask the whole provider to back off, honouring Retry-After (429, 503). */

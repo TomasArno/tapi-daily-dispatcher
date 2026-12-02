@@ -13,6 +13,7 @@ export { PostgresProviderHealthStore } from './postgres-provider-health-store.js
 export { PostgresProviderLeaseStore } from './postgres-provider-lease-store.js';
 export { PostgresQueryCatalog } from './postgres-query-catalog.js';
 export type { PostgresCatalogOptions } from './types/postgres-query-catalog.types.js';
+export type { PostgresExecutionStoreOptions } from './types/postgres-execution-store.types.js';
 export type { PostgresOptions } from './types/sql.types.js';
 export { SOURCE_ID_TYPE } from './migrations/constants/migration.constants.js';
 export type { SourceIdType } from './migrations/types/migration.types.js';

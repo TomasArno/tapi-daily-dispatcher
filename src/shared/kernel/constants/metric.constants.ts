@@ -18,15 +18,28 @@ export const METRIC = {
   DISPATCH_RETRY_ENQUEUED: 'dispatch.retry_enqueued',
   /** Counter. An attempt left open by a dead worker was closed as interrupted. Tags: provider. */
   DISPATCH_STUCK_RECOVERED: 'dispatch.stuck_recovered',
+  /** Counter. A sweep skipped a stored execution it could not rebuild (should stay at zero). No tags. */
+  DISPATCH_UNREADABLE_EXECUTION: 'dispatch.unreadable_execution',
   /** Counter. One page of a slot was enqueued. No tags. */
   PLANNING_PAGE_ENQUEUED: 'planning.page_enqueued',
   /** Counter. A catalog row was skipped as invalid. No tags. */
   PLANNING_INVALID_ROWS: 'planning.invalid_rows',
-  /** Gauge, slots (minutes). How far the planner's mark is behind the current slot. No tags. */
+  /** Gauge, slots. How far the planner's mark is behind the last slot due. No tags. */
   PLANNING_LAG_SLOTS: 'planning.lag_slots',
-  /** Gauge. Records with no execution when the day closed. Tags: provider, or none for the day. */
+  /**
+   * Gauge. Records the planner never reached when the day closed: their slot is past its mark.
+   * Tags: provider, or none for the day.
+   */
   RECONCILIATION_MISSING: 'reconciliation.missing',
-  /** Gauge, 0 to 1. Share of the expected work that finished when the day closed. Same tags. */
+  /**
+   * Gauge. Records whose slot was planned but that have no execution when the day closed: still
+   * queued, lost by the queue, or added after their slot. Same tags.
+   */
+  RECONCILIATION_UNPROCESSED: 'reconciliation.unprocessed',
+  /**
+   * Gauge, 0 to 1. Share of the expected records that reached a terminal status other than
+   * expired when the day closed. Same tags.
+   */
   RECONCILIATION_COMPLETION_RATE: 'reconciliation.completion_rate',
 } as const;
 

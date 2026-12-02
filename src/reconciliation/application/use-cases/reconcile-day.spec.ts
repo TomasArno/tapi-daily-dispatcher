@@ -8,9 +8,33 @@ import {
   record,
 } from '../../../../test/support/dispatch-world.js';
 import { Execution } from '../../../dispatch/index.js';
+import {
+  SLOTS_PER_DAY,
+  START_OF_DAY_MARK,
+  daySlotOf,
+  slotOfRecord,
+} from '../../../planning/index.js';
 import type { ProviderId } from '../../../shared/kernel/index.js';
 import { METRIC, toRecordId } from '../../../shared/kernel/index.js';
 import { ReconcileDay } from './reconcile-day.js';
+
+/** First `count` ids of the form "r-<n>" that take day slot `slot` on TODAY, in key order. */
+function idsInDaySlot(slot: number, count: number): string[] {
+  const ids: string[] = [];
+
+  for (let n = 0; ids.length < count; n++)
+    if (daySlotOf(slotOfRecord(`r-${n}`), TODAY) === slot) ids.push(`r-${n}`);
+
+  return ids.sort();
+}
+
+/** ReconcileDay over the world's adapters, with small pages and samples. */
+function reconcilerOf(world: DispatchWorld): ReconcileDay {
+  return new ReconcileDay({
+    ...world,
+    options: { pageSize: 2, missingSampleSize: 1, leaseTtlMs: world.policy.leaseTtlMs },
+  });
+}
 
 async function started(world: DispatchWorld, id: string, provider: ProviderId, succeed: boolean) {
   const execution = Execution.startFirstAttempt({
@@ -30,7 +54,7 @@ async function started(world: DispatchWorld, id: string, provider: ProviderId, s
         verdict: 'success',
         httpStatus: 200,
         durationMs: 1_000,
-        result: null,
+        result: { httpStatus: 200, body: { kind: 'inline', text: '{}' } },
       },
       { maxAttempts: 5, deadline: world.calendar.deadlineOf(TODAY), nextAttemptAt: 0 },
     );
@@ -47,7 +71,7 @@ async function scenario() {
   await started(world, 'a', ACME, true);
   await started(world, 'b', ACME, false);
   await started(world, 'x', GLOBEX, true);
-  const reconcile = new ReconcileDay({ ...world, options: { pageSize: 2, missingSampleSize: 1 } });
+  const reconcile = reconcilerOf(world);
 
   return { world, reconcile };
 }
@@ -64,8 +88,10 @@ describe('ReconcileDay', () => {
     const { metrics } = world;
 
     expect(metrics.lastGauge(METRIC.RECONCILIATION_MISSING, { provider: ACME })).toBe(1);
+    expect(metrics.lastGauge(METRIC.RECONCILIATION_UNPROCESSED, { provider: ACME })).toBe(0);
+    expect(metrics.lastGauge(METRIC.RECONCILIATION_UNPROCESSED)).toBe(0);
     expect(metrics.lastGauge(METRIC.RECONCILIATION_COMPLETION_RATE, { provider: ACME })).toBe(
-      2 / 3,
+      1 / 3,
     );
     expect(metrics.lastGauge(METRIC.RECONCILIATION_COMPLETION_RATE, { provider: GLOBEX })).toBe(
       1 / 2,
@@ -75,7 +101,7 @@ describe('ReconcileDay', () => {
         event.name === METRIC.RECONCILIATION_COMPLETION_RATE && event.tags.provider === undefined,
     );
 
-    expect(daily.map((event) => event.value)).toEqual([3 / 5]);
+    expect(daily.map((event) => event.value)).toEqual([2 / 5]);
   });
 
   it('sends no gauges when an older day is reconciled again', async () => {
@@ -90,11 +116,7 @@ describe('ReconcileDay', () => {
 
   it('has a null completion rate when nothing was expected', async () => {
     const world = dispatchWorld();
-    const reconcile = new ReconcileDay({
-      ...world,
-      options: { pageSize: 2, missingSampleSize: 1 },
-    });
-    const report = await reconcile.execute(TODAY);
+    const report = await reconcilerOf(world).execute(TODAY);
 
     expect(report.completionRate).toBeNull();
   });
@@ -114,12 +136,13 @@ describe('ReconcileDay', () => {
       totalExecutions: 3,
       byStatus: { succeeded: 2, expired: 1, in_progress: 0 },
       missing: { count: 2 },
-      completionRate: 3 / 5,
+      unprocessed: { count: 0, sampleIds: [] },
+      completionRate: 2 / 5,
     });
     expect(report.missing.sampleIds).toHaveLength(1);
     expect(report.byProvider).toEqual([
-      expect.objectContaining({ provider: 'acme', records: 3, missing: 1 }),
-      expect.objectContaining({ provider: 'globex', records: 2, missing: 1 }),
+      expect.objectContaining({ provider: 'acme', records: 3, missing: 1, unprocessed: 0 }),
+      expect.objectContaining({ provider: 'globex', records: 2, missing: 1, unprocessed: 0 }),
     ]);
   });
 
@@ -156,5 +179,113 @@ describe('ReconcileDay', () => {
 
     expect(second.byStatus).toEqual(first.byStatus);
     expect(second.expiredNow).toBe(0);
+  });
+  it('splits records without an execution by the planner mark', async () => {
+    const world = dispatchWorld();
+    const [planned] = idsInDaySlot(3, 1);
+    const [first, second, third] = idsInDaySlot(5, 3);
+    const [later] = idsInDaySlot(9, 1);
+
+    if (!planned || !first || !second || !third || !later) throw new Error('no ids');
+
+    for (const id of [planned, first, second, third]) world.catalog.upsert(record(id, ACME));
+    world.catalog.upsert(record(later, GLOBEX));
+    // Slots 0..4 are planned, and slot 5 up to `first`.
+    await world.plannerState.advance(TODAY, START_OF_DAY_MARK, {
+      lastPlannedSlot: 4,
+      cursor: first,
+    });
+    world.clock.set(world.calendar.deadlineOf(TODAY) + 1);
+
+    const report = await reconcilerOf(world).execute(TODAY);
+
+    expect(report.missing.count).toBe(3);
+    expect(report.unprocessed.count).toBe(2);
+    expect(report.byProvider).toEqual([
+      expect.objectContaining({ provider: 'acme', missing: 2, unprocessed: 2 }),
+      expect.objectContaining({ provider: 'globex', missing: 1, unprocessed: 0 }),
+    ]);
+    expect(report.completionRate).toBe(0);
+  });
+
+  it('reports nothing missing once the planner reached the last slot', async () => {
+    const { world, reconcile } = await scenario();
+
+    await world.plannerState.advance(TODAY, START_OF_DAY_MARK, {
+      lastPlannedSlot: SLOTS_PER_DAY - 1,
+      cursor: null,
+    });
+    world.clock.set(world.calendar.deadlineOf(TODAY) + 1);
+
+    const report = await reconcile.execute(TODAY);
+
+    expect(report).toMatchObject({ missing: { count: 0 }, unprocessed: { count: 2 } });
+    expect(world.metrics.lastGauge(METRIC.RECONCILIATION_MISSING)).toBe(0);
+    expect(world.metrics.lastGauge(METRIC.RECONCILIATION_UNPROCESSED, { provider: GLOBEX })).toBe(
+      1,
+    );
+  });
+
+  it('counts a provider paused all day as completing nothing', async () => {
+    const world = dispatchWorld();
+
+    for (const id of ['a', 'b']) {
+      world.catalog.upsert(record(id, ACME));
+      await world.executions.save(
+        Execution.expireNew({
+          recordId: toRecordId(id),
+          businessDate: TODAY,
+          provider: ACME,
+          now: world.calendar.deadlineOf(TODAY) - 1,
+        }),
+      );
+    }
+
+    world.catalog.upsert(record('x', GLOBEX));
+    await started(world, 'x', GLOBEX, true);
+    await world.plannerState.advance(TODAY, START_OF_DAY_MARK, {
+      lastPlannedSlot: SLOTS_PER_DAY - 1,
+      cursor: null,
+    });
+    world.clock.set(world.calendar.deadlineOf(TODAY) + 1);
+
+    const report = await reconcilerOf(world).execute(TODAY);
+
+    expect(report.completionRate).toBe(1 / 3);
+    expect(world.metrics.lastGauge(METRIC.RECONCILIATION_COMPLETION_RATE, { provider: ACME })).toBe(
+      0,
+    );
+    expect(
+      world.metrics.lastGauge(METRIC.RECONCILIATION_COMPLETION_RATE, { provider: GLOBEX }),
+    ).toBe(1);
+  });
+
+  it('leaves open an attempt that started less than a lease ago', async () => {
+    const world = dispatchWorld();
+    const deadline = world.calendar.deadlineOf(TODAY);
+
+    world.catalog.upsert(record('late', ACME));
+    await world.executions.save(
+      Execution.startFirstAttempt({
+        recordId: toRecordId('late'),
+        businessDate: TODAY,
+        provider: ACME,
+        now: deadline - 10_000,
+        maxAttempts: 5,
+      }),
+    );
+    const reconcile = reconcilerOf(world);
+
+    world.clock.set(deadline + 1);
+    expect(await reconcile.execute(TODAY)).toMatchObject({
+      expiredNow: 0,
+      byStatus: { in_progress: 1 },
+    });
+
+    world.clock.set(deadline - 10_000 + world.policy.leaseTtlMs);
+    expect(await reconcile.execute(TODAY)).toMatchObject({
+      expiredNow: 1,
+      byStatus: { in_progress: 0, expired: 1 },
+    });
   });
 });

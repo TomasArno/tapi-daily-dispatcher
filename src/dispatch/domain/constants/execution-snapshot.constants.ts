@@ -12,3 +12,17 @@ export const RESULT_BODY_KIND = {
   INLINE: 'inline',
   STORED: 'stored',
 } as const;
+
+/** How a stored execution can contradict its own status; reported by `Execution.fromSnapshot`. */
+export const SNAPSHOT_PROBLEM = {
+  ATTEMPT_COUNT_MISMATCH: 'attemptsStarted differs from the number of attempts',
+  ATTEMPTS_NOT_CONSECUTIVE: 'attempts are not numbered 1..n',
+  EARLIER_ATTEMPT_OPEN: 'an attempt before the last one is still open',
+  NO_OPEN_ATTEMPT: 'no attempt is open',
+  OPEN_ATTEMPT: 'an attempt is still open',
+  MISSING_NEXT_ATTEMPT: 'nextAttemptAt is missing',
+  UNEXPECTED_NEXT_ATTEMPT: 'nextAttemptAt is set',
+  UNEXPECTED_RETRY_ENQUEUED: 'retryEnqueuedAt is set',
+  MISSING_RESULT: 'result is missing',
+  UNEXPECTED_RESULT: 'result is set',
+} as const;

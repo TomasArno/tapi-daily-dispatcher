@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CatalogPage, QueryCatalog, QueryRecord, RecordRef } from '../../src/catalog/index.js';
-import { SLOTS_PER_DAY } from '../../src/planning/index.js';
+import { SLOTS_PER_DAY, baseSlotOf } from '../../src/planning/index.js';
 import type { RecordId } from '../../src/shared/kernel/index.js';
-import { toProviderId, toRecordId } from '../../src/shared/kernel/index.js';
-import { SPREAD } from './constants/query-catalog.constants.js';
+import { toBusinessDate, toProviderId, toRecordId } from '../../src/shared/kernel/index.js';
+import { OVERSIZED_BODY, SPREAD } from './constants/query-catalog.constants.js';
 import type { QueryCatalogHarness, SourceRowInput } from './types/query-catalog.types.js';
 
 export type { QueryCatalogHarness, SourceRowInput } from './types/query-catalog.types.js';
@@ -159,6 +159,24 @@ export function queryCatalogContract(makeHarness: () => Promise<QueryCatalogHarn
       expect(second.bySlot).toEqual(first.bySlot);
     });
 
+    it('lists every record once when the day slots of a date are asked by base slot', async () => {
+      const seeded = recordsFor(harness, firstN(200));
+      const date = toBusinessDate('2026-11-30');
+      const listed: RecordRef[] = [];
+
+      await harness.seed(seeded);
+
+      for (let daySlot = 0; daySlot < SLOTS_PER_DAY; daySlot++) {
+        const page = await collect((cursor) =>
+          harness.catalog.listBySlot(baseSlotOf(daySlot, date), cursor, 1_000),
+        );
+
+        listed.push(...page.refs);
+      }
+
+      expect(idsOf(listed)).toEqual(idsOf(seeded));
+    });
+
     it('pages within a slot without repeating or skipping records', async () => {
       // Enough records that some slot holds several, with ids of different digit counts.
       await harness.seed(recordsFor(harness, firstN(3_000)));
@@ -176,12 +194,13 @@ export function queryCatalogContract(makeHarness: () => Promise<QueryCatalogHarn
     });
 
     describe('with rows that do not make a valid record', () => {
-      /** Four raw rows that fail validation: empty provider, blank provider, empty endpoint, control char. */
+      /** Five raw rows that fail validation: empty provider, blank provider, empty endpoint, control char, oversized body. */
       const invalidRows = (h: QueryCatalogHarness): SourceRowInput[] => [
         { id: h.idFor(6), provider: '', endpoint: '/v1/q/6', body: '{}' },
         { id: h.idFor(7), provider: '   ', endpoint: '/v1/q/7', body: '{}' },
         { id: h.idFor(8), provider: 'acme', endpoint: '', body: '{}' },
         { id: h.idFor(9), provider: 'ac\u0007me', endpoint: '/v1/q/9', body: '{}' },
+        { id: h.idFor(11), provider: 'acme', endpoint: '/v1/q/11', body: OVERSIZED_BODY },
       ];
 
       /** Seeds five valid records plus one with a space in its provider, then the invalid rows; returns the valid ones. */
@@ -204,7 +223,15 @@ export function queryCatalogContract(makeHarness: () => Promise<QueryCatalogHarn
 
       it('accepts provider names with spaces', async () => {
         await seedMixed(harness);
-        expect((await harness.catalog.findById(harness.idFor(10)))?.provider).toBe('Mercado Pago');
+        expect((await harness.catalog.findById(harness.idFor(10)))?.provider).toBe('mercado pago');
+      });
+
+      it('reads a provider name in its canonical form', async () => {
+        const id = harness.idFor(11);
+
+        await harness.seedRows([{ id, provider: ' Mercado PAGO ', endpoint: '/v1/q', body: '{}' }]);
+
+        expect((await harness.catalog.findById(id))?.provider).toBe('mercado pago');
       });
 
       it('skips them in listAll, counts them and keeps paging past them', async () => {
@@ -214,7 +241,7 @@ export function queryCatalogContract(makeHarness: () => Promise<QueryCatalogHarn
           const listed = await collect((cursor) => harness.catalog.listAll(cursor, pageSize));
 
           expect(idsOf(listed.refs)).toEqual(idsOf(valid));
-          expect(listed.invalidRows).toBe(4);
+          expect(listed.invalidRows).toBe(5);
         }
       });
 
@@ -223,20 +250,20 @@ export function queryCatalogContract(makeHarness: () => Promise<QueryCatalogHarn
         const { bySlot, invalidRows: invalid } = await slotsOf(harness.catalog, 1);
 
         expect(idsOf([...bySlot.values()].flat())).toEqual(idsOf(valid));
-        expect(invalid).toBe(4);
+        expect(invalid).toBe(5);
       });
 
       it('finds nothing for them by id', async () => {
         await seedMixed(harness);
 
-        for (const n of [6, 7, 8, 9]) {
+        for (const n of [6, 7, 8, 9, 11]) {
           expect(await harness.catalog.findById(harness.idFor(n))).toBeNull();
         }
       });
 
       it('still counts them as rows of the table', async () => {
         await seedMixed(harness);
-        expect(await harness.catalog.count()).toBe(10);
+        expect(await harness.catalog.count()).toBe(11);
       });
     });
   });

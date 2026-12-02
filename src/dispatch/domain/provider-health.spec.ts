@@ -3,10 +3,10 @@ import { toProviderId } from '../../shared/kernel/index.js';
 import type { HealthPolicy, ProviderHealth } from './types/provider-health.types.js';
 import {
   applyCallEffect,
+  applyInterruptedCall,
   initialProviderHealth,
+  interruptedCallEnd,
   isProviderPaused,
-  pauseProvider,
-  resumeProvider,
 } from './provider-health.js';
 
 const policy: HealthPolicy = {
@@ -192,28 +192,38 @@ describe('ProviderHealth timeout cooldown', () => {
   });
 });
 
-describe('ProviderHealth manual pause', () => {
-  it('pauses until the given time and resumes on demand', () => {
-    const paused = pauseProvider(fresh, 50_000);
+describe('ProviderHealth interrupted call', () => {
+  const interrupted = {
+    requestTimeoutMs: 30_000,
+    leaseTtlMs: 45_000,
+    downstreamMaxDurationMs: 60_000,
+  };
 
-    expect(paused).toMatchObject({ blockedUntil: 50_000, blockReason: 'manual' });
-    expect(isProviderPaused(paused, 49_999)).toBe(true);
-    const resumed = resumeProvider(paused);
-
-    expect(resumed).toMatchObject({ blockedUntil: null, blockReason: null });
+  it('bounds the call by the last moment it could leave plus the downstream duration', () => {
+    expect(interruptedCallEnd(1_000, interrupted)).toBe(1_000 + 15_000 + 60_000);
   });
 
-  it('is not lifted by a success while active', () => {
-    const paused = pauseProvider(fresh, 50_000);
-    const health = applyCallEffect(paused, { kind: 'reset' }, at(1_000), policy);
+  it('rests the provider until that bound without counting a failure', () => {
+    const health = applyInterruptedCall(fresh, 1_000, 46_000, interrupted);
 
-    expect(health).toMatchObject({ blockedUntil: 50_000, blockReason: 'manual', trips: 0 });
+    expect(health).toMatchObject({
+      blockedUntil: 76_000,
+      blockReason: 'timeout_cooldown',
+      consecutiveFailures: 0,
+      trips: 0,
+    });
   });
 
-  it('keeps manual as the reason when the breaker opens during a manual pause', () => {
-    const paused = pauseProvider({ ...fresh, consecutiveFailures: 2 }, 50_000);
-    const health = applyCallEffect(paused, failure, at(1_000), policy);
+  it('changes nothing once the bound has passed', () => {
+    expect(applyInterruptedCall(fresh, 1_000, 76_000, interrupted)).toBe(fresh);
+  });
 
-    expect(health).toMatchObject({ blockedUntil: 50_000, blockReason: 'manual', trips: 1 });
+  it('never shortens a longer pause', () => {
+    const paused: ProviderHealth = { ...fresh, blockedUntil: 500_000, blockReason: 'throttled' };
+
+    expect(applyInterruptedCall(paused, 1_000, 46_000, interrupted)).toMatchObject({
+      blockedUntil: 500_000,
+      blockReason: 'throttled',
+    });
   });
 });

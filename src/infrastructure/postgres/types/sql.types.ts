@@ -1,4 +1,4 @@
-import type { Pool } from 'pg';
+import type { Pool, QueryConfig } from 'pg';
 
 /** Options shared by every Postgres adapter. */
 export interface PostgresOptions {
@@ -11,3 +11,11 @@ export type Queryable = Pick<Pool, 'query'>;
 
 /** One result row with columns of unknown type; mappers check each column on read. */
 export type Row = Record<string, unknown>;
+
+/**
+ * A query with its own client-side timeout. `pg` honours `query_timeout` per query, over the
+ * pool's, but its type definitions leave the field out.
+ */
+export interface TimedQueryConfig extends QueryConfig<unknown[]> {
+  readonly query_timeout: number;
+}

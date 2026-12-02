@@ -1,4 +1,4 @@
-/** Whether a dependency answered a health check as the process needs it. */
+/** Whether a dependency answered a start-up check as the process needs it. */
 export const DEPENDENCY_STATUS = { UP: 'up', DOWN: 'down' } as const;
 
 /**
@@ -16,5 +16,5 @@ export const DEPENDENCY_PROBLEM = {
   QUEUE_NOT_FIFO: 'queue_not_fifo',
 } as const;
 
-/** Names of the dependencies, as logs and the readiness answer show them. */
+/** Names of the dependencies, as the start-up logs show them. */
 export const DEPENDENCY_NAME = { DATABASE: 'database', QUEUE: 'queue' } as const;

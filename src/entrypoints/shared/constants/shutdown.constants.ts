@@ -4,6 +4,3 @@
  * process mid-attempt (ECS `stopTimeout`, compose `stop_grace_period`).
  */
 export const SHUTDOWN_MARGIN_MS = 15_000;
-
-/** Ops API budget. Fastify's close drains in-flight requests, each bounded by the statement timeout. */
-export const OPS_API_SHUTDOWN_BUDGET_MS = 15_000;

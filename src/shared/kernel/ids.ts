@@ -63,16 +63,28 @@ export function toRecordId(raw: string): RecordId {
 }
 
 /**
- * Surrounding whitespace is dropped: " acme" and "acme" are the same provider for grouping and
- * mutual exclusion, which is also what an HTTP header carrying the name would make of them.
+ * The canonical spelling of a provider name: trimmed, Unicode NFC and lower case.
+ *
+ * "Acme", " acme" and "ACME" are one provider for grouping and mutual exclusion. Folding two
+ * different providers into one lane only costs throughput. Splitting one real provider into two
+ * lanes lets two calls reach it at once.
  */
+function canonicalProviderName(raw: string): string {
+  return raw.trim().normalize('NFC').toLowerCase();
+}
+
+/** Parses a provider name from the source table into its canonical form. */
 export function parseProviderId(raw: string): Result<ProviderId, InvalidValue> {
-  const parsed = parseToken<ProviderId>(VALUE_TYPE.PROVIDER_ID, raw.trim(), MAX_PROVIDER_ID_LENGTH);
+  const parsed = parseToken<ProviderId>(
+    VALUE_TYPE.PROVIDER_ID,
+    canonicalProviderName(raw),
+    MAX_PROVIDER_ID_LENGTH,
+  );
 
   return parsed.ok ? parsed : err({ ...parsed.error, raw });
 }
 
-/** True only for the normalised form (what parseProviderId returns). */
+/** True only for the canonical form (what parseProviderId returns). */
 export function isProviderId(raw: string): raw is ProviderId {
   const parsed = parseProviderId(raw);
 

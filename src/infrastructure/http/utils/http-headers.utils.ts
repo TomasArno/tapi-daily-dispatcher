@@ -19,14 +19,18 @@ export function jsonHeaders(): Record<string, string> {
 /**
  * Headers of one call to the internal API: JSON both ways, the execution id as idempotency key
  * and correlation id, and the provider and attempt so the API can log and rate-limit by them.
+ * The execution id carries the record id, which comes from the source table like the provider
+ * does, so it goes through `headerSafe` too.
  */
 export function internalApiHeaders(request: ApiCallRequest): Record<string, string> {
+  const executionId = headerSafe(request.idempotencyKey);
+
   return {
     ...jsonHeaders(),
-    [HTTP_HEADER.IDEMPOTENCY_KEY]: request.idempotencyKey,
+    [HTTP_HEADER.IDEMPOTENCY_KEY]: executionId,
     [HTTP_HEADER.PROVIDER]: headerSafe(request.provider),
     [HTTP_HEADER.ATTEMPT]: String(request.attempt),
-    [HTTP_HEADER.CORRELATION_ID]: request.idempotencyKey,
+    [HTTP_HEADER.CORRELATION_ID]: executionId,
   };
 }
 

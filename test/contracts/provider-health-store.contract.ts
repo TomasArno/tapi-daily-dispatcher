@@ -46,7 +46,7 @@ export function providerHealthStoreContract(
       const saved = await store.save({
         ...initialProviderHealth(ACME),
         blockedUntil: 5,
-        blockReason: BLOCK_REASON.MANUAL,
+        blockReason: BLOCK_REASON.THROTTLED,
       });
 
       if (saved.kind !== SAVE_RESULT_KIND.SAVED) throw new Error('expected saved');

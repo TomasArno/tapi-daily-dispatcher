@@ -1,7 +1,7 @@
 import type { ProviderId } from '../../../shared/kernel/index.js';
 import type { BLOCK_REASON } from '../constants/provider-health.constants.js';
 
-/** Why a provider is blocked; a manual pause outranks the automatic reasons. */
+/** Why a provider is blocked. */
 export type BlockReason = (typeof BLOCK_REASON)[keyof typeof BLOCK_REASON];
 
 /** Circuit breaker and pauses of one provider. `version` is owned by the store. */
@@ -23,6 +23,13 @@ export interface HealthPolicy {
   readonly throttleBasePauseMs: number;
   readonly throttleMaxPauseMs: number;
   /** How long the API's own lambdas may keep running after our client timed out. */
+  readonly downstreamMaxDurationMs: number;
+}
+
+/** The knobs that bound how late the call of an interrupted attempt can still be running. */
+export interface InterruptedCallPolicy {
+  readonly requestTimeoutMs: number;
+  readonly leaseTtlMs: number;
   readonly downstreamMaxDurationMs: number;
 }
 

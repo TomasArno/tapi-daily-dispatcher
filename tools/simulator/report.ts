@@ -1,5 +1,5 @@
 import { EXECUTION_STATUSES, emptyStatusCounts } from '../../src/dispatch/index.js';
-import { slotOfRecord } from '../../src/planning/index.js';
+import { daySlotOf, slotDueAfterMs, slotOfRecord } from '../../src/planning/index.js';
 import type { BusinessCalendar } from '../../src/shared/kernel/index.js';
 import { bump, sortedRecord } from './utils/collections.utils.js';
 import type { Observations } from './observe.js';
@@ -27,6 +27,7 @@ function summariseDay(observations: Observations, date: string): DaySummary {
     executions: ofDate.length,
     byStatus,
     missing: reconcile?.report.missing.count ?? 0,
+    unprocessed: reconcile?.report.unprocessed.count ?? 0,
     expiredByReconcile: reconcile?.report.expiredNow ?? 0,
     completionRate: Math.round((reconcile?.report.completionRate ?? 0) * 10_000) / 10_000,
   };
@@ -56,8 +57,10 @@ function queueLag(
     const provider = save.next.provider;
 
     if (save.next.attemptsStarted === 1) {
+      const { businessDate, recordId } = save.next;
       const slotStart =
-        calendar.startOf(save.next.businessDate) + slotOfRecord(save.next.recordId) * MINUTE;
+        calendar.startOf(businessDate) +
+        slotDueAfterMs(daySlotOf(slotOfRecord(recordId), businessDate));
       const due = save.previous?.nextAttemptAt ?? slotStart;
 
       first.set(provider, [...(first.get(provider) ?? []), Math.max(0, opened.startedAt - due)]);
@@ -208,7 +211,7 @@ function scenarioSection(s: Report['scenario']): string[] {
   ];
 }
 
-/** The days table, with executions per status, missing records and completion rate. */
+/** The days table, with executions per status, records without one and completion rate. */
 function daysSection(days: readonly DaySummary[]): string[] {
   const statusHeader = EXECUTION_STATUSES.map((status) => pad(status, statusWidth(status))).join(
     ' ',
@@ -216,13 +219,13 @@ function daysSection(days: readonly DaySummary[]): string[] {
 
   return [
     'days',
-    `  date       records  ${statusHeader}  missing  completion`,
+    `  date       records  ${statusHeader}  missing  unprocessed  completion`,
     ...days.map((day) => {
       const counts = EXECUTION_STATUSES.map((status) =>
         pad(day.byStatus[status], statusWidth(status)),
       ).join(' ');
 
-      return `  ${day.date} ${pad(day.catalogRecords, 7)}  ${counts}  ${pad(day.missing, 7)}  ${pad((day.completionRate * 100).toFixed(2), 9)}%`;
+      return `  ${day.date} ${pad(day.catalogRecords, 7)}  ${counts}  ${pad(day.missing, 7)}  ${pad(day.unprocessed, 11)}  ${pad((day.completionRate * 100).toFixed(2), 9)}%`;
     }),
   ];
 }

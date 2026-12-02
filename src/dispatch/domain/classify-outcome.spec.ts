@@ -66,7 +66,7 @@ describe('classifyOutcome (one test per row of spec §5)', () => {
     });
   });
 
-  it.each([500, 502, 504, 599])(
+  it.each([500, 501, 599])(
     '%i is retryable at record scope and counts for the breaker',
     (status) => {
       expect(classifyOutcome(http(status))).toEqual({
@@ -76,6 +76,14 @@ describe('classifyOutcome (one test per row of spec §5)', () => {
       });
     },
   );
+
+  it.each([502, 504])('%i from a gateway also cools the provider down', (status) => {
+    expect(classifyOutcome(http(status, 9_000))).toEqual({
+      verdict: 'retryable',
+      scope: 'record',
+      healthEffect: { kind: 'record_failure', cooldown: true },
+    });
+  });
 
   it('503 is retryable at provider scope and pauses honouring Retry-After', () => {
     expect(classifyOutcome(http(503, 5_000))).toEqual({

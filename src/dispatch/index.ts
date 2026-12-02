@@ -20,6 +20,7 @@ export type { DispatchPolicy } from './domain/types/dispatch-policy.types.js';
 export { validateDispatchPolicy } from './domain/dispatch-policy.js';
 export type {
   AttemptCompletion,
+  ExecutionCommand,
   RetrySchedule,
   StartAttempt,
 } from './domain/types/execution.types.js';
@@ -28,6 +29,7 @@ export {
   AttemptOutOfOrderError,
   ExecutionAlreadyTerminalError,
   ExecutionDomainError,
+  InvalidExecutionSnapshotError,
   InvalidExecutionTransitionError,
 } from './domain/execution-errors.js';
 export type { ExecutionMessage, QueuedMessage } from './domain/types/execution-message.types.js';
@@ -66,8 +68,6 @@ export {
   applyCallEffect,
   initialProviderHealth,
   isProviderPaused,
-  pauseProvider,
-  resumeProvider,
 } from './domain/provider-health.js';
 export type { ProviderLease } from './domain/types/provider-lease.types.js';
 export type { RetryPolicyConfig, RetryTiming } from './domain/types/retry-policy.types.js';
@@ -99,17 +99,9 @@ export type {
   DrainInboxDeps,
 } from './application/use-cases/types/drain-inbox.types.js';
 export { DrainInbox } from './application/use-cases/drain-inbox.js';
-export { GetExecution } from './application/use-cases/get-execution.js';
-export type { ProviderHealthView } from './application/use-cases/types/get-provider-health.types.js';
-export { GetProviderHealth } from './application/use-cases/get-provider-health.js';
-export type { PauseProviderError } from './application/use-cases/types/pause-provider.types.js';
-export { PauseProvider } from './application/use-cases/pause-provider.js';
 export type { ProcessExecutionDeps } from './application/use-cases/types/process-execution.types.js';
 export { ProcessExecution } from './application/use-cases/process-execution.js';
 export type { PumpDueRetriesDeps } from './application/use-cases/types/pump-due-retries.types.js';
 export { PumpDueRetries } from './application/use-cases/pump-due-retries.js';
 export type { RecoverStuckExecutionsDeps } from './application/use-cases/types/recover-stuck-executions.types.js';
 export { RecoverStuckExecutions } from './application/use-cases/recover-stuck-executions.js';
-export { ResumeProvider } from './application/use-cases/resume-provider.js';
-export { PROVIDER_HEALTH_ERROR_KIND } from './application/use-cases/constants/update-provider-health.constants.js';
-export type { HealthConflict } from './application/use-cases/types/update-provider-health.types.js';

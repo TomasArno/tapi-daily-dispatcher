@@ -1,15 +1,25 @@
 import type { Result } from '../../shared/kernel/index.js';
 import { err, ok, parseProviderId, parseRecordId } from '../../shared/kernel/index.js';
-import { RECORD_REJECTION } from './constants/query-record.constants.js';
+import {
+  MAX_BODY_BYTES,
+  RECORD_REJECTION,
+  TEXT_ENCODER,
+} from './constants/query-record.constants.js';
 import type { QueryRecord, RecordRef, SourceRow } from './types/query-record.types.js';
+
+/** The body's size in UTF-8 bytes. A text longer than the cap is over it whatever its characters. */
+function bodyBytesOf(body: string): number {
+  return body.length > MAX_BODY_BYTES ? body.length : TEXT_ENCODER.encode(body).byteLength;
+}
 
 /**
  * What makes a row a usable record, in one place so every adapter skips the same rows. The
  * reason names the failing column only, never its value (the row may hold customer data).
- * A listing passes `hasBody`; `findById` validates the body itself with `queryRecordOf`.
+ * A listing passes `hasBody` and the body's size in bytes without loading the body; `findById`
+ * validates the body itself with `queryRecordOf`.
  */
 export function recordRefOf(
-  row: SourceRow & { readonly hasBody: boolean },
+  row: SourceRow & { readonly hasBody: boolean; readonly bodyBytes?: number | undefined },
 ): Result<RecordRef, string> {
   if (typeof row.id !== 'string') return err(RECORD_REJECTION.ID_NOT_TEXT);
 
@@ -27,6 +37,7 @@ export function recordRefOf(
   }
 
   if (!row.hasBody) return err(RECORD_REJECTION.BODY_MISSING);
+  if ((row.bodyBytes ?? 0) > MAX_BODY_BYTES) return err(RECORD_REJECTION.BODY_TOO_LARGE);
 
   return ok({ id: id.value, provider: provider.value });
 }
@@ -35,7 +46,11 @@ export function recordRefOf(
 export function queryRecordOf(
   row: SourceRow & { readonly body: unknown },
 ): Result<QueryRecord, string> {
-  const ref = recordRefOf({ ...row, hasBody: typeof row.body === 'string' });
+  const ref = recordRefOf({
+    ...row,
+    hasBody: typeof row.body === 'string',
+    bodyBytes: typeof row.body === 'string' ? bodyBytesOf(row.body) : undefined,
+  });
 
   if (!ref.ok) return ref;
   // Both checked by recordRefOf; repeated so the compiler sees the narrowing.

@@ -1,6 +1,7 @@
 import { fetchMockStats } from './clients.js';
 import { loadDemoConfig } from './demo.config.js';
 import { CLI_RECONCILE } from './constants/demo.constants.js';
+import { openDayReader } from './day-reader.js';
 import { compose } from './docker.js';
 import { formatMockStats } from './mock-report.js';
 import { isDone, waitForDay } from './progress.js';
@@ -10,8 +11,9 @@ import { startStack } from './stack.js';
  * `pnpm demo` brings the whole compose stack up, seeds a small catalog, plans the whole business
  * day at once, waits until every execution is terminal, then prints the reconcile report and the
  * mock API's own count of concurrent calls (the oracle for "never two in flight per provider").
+ * It follows the day by running SummarizeDay against the stack's Postgres.
  *
- * Needs Docker. Host ports come from .env / the environment (MOCK_API_HOST_PORT, OPS_API_HOST_PORT).
+ * Needs Docker. Host ports and DATABASE_URL come from .env / the environment.
  */
 async function main(): Promise<void> {
   const config = loadDemoConfig();
@@ -19,7 +21,8 @@ async function main(): Promise<void> {
   await startStack(config);
 
   console.log(`\nWaiting for every execution of ${config.date} to reach a terminal state...`);
-  const last = await waitForDay(config);
+  const reader = openDayReader(config);
+  const last = await waitForDay(config, reader.summarizeDay).finally(() => reader.close());
 
   compose(['--profile', 'tools', 'run', '--rm', 'cli', CLI_RECONCILE, config.date]);
 

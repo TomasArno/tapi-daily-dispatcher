@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { DispatchWorld } from '../../../../test/support/dispatch-world.js';
-import { ACME, TODAY, dispatchWorld } from '../../../../test/support/dispatch-world.js';
+import {
+  ACME,
+  TODAY,
+  dispatchWorld,
+  throttleProvider,
+} from '../../../../test/support/dispatch-world.js';
 import { executionIdOf, toRecordId } from '../../../shared/kernel/index.js';
 import { Execution } from '../../domain/execution.js';
-import { pauseProvider } from '../../domain/provider-health.js';
 import { RecoverStuckExecutions } from './recover-stuck-executions.js';
 
 async function inProgress(world: DispatchWorld, id: string, startedAt: number) {
@@ -44,10 +48,31 @@ describe('RecoverStuckExecutions', () => {
     const world = dispatchWorld();
     const until = world.clock.now() + 3_600_000;
 
-    await world.health.save(pauseProvider(await world.health.get(ACME), until));
+    await throttleProvider(world.health, ACME, until);
     await inProgress(world, 'stuck', 0);
     await recover(world).execute();
     expect((await find(world, 'stuck'))?.nextAttemptAt).toBeGreaterThanOrEqual(until);
+  });
+
+  it('rests the provider when the stuck call may still be running', async () => {
+    const world = dispatchWorld({ policy: { stuckAfterMs: 45_000 } });
+    const startedAt = world.clock.now() - 46_000;
+
+    await inProgress(world, 'stuck', startedAt);
+    await recover(world).execute();
+
+    expect(await world.health.get(ACME)).toMatchObject({
+      blockedUntil: startedAt + 15_000 + world.policy.downstreamMaxDurationMs,
+      blockReason: 'timeout_cooldown',
+    });
+  });
+
+  it('leaves the provider alone with the default stuck threshold', async () => {
+    const world = dispatchWorld();
+
+    await inProgress(world, 'stuck', world.clock.now() - world.policy.stuckAfterMs - 1);
+    await recover(world).execute();
+    expect((await world.health.get(ACME)).blockedUntil).toBeNull();
   });
 
   it('finds nothing to recover on a second run', async () => {

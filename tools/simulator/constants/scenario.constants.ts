@@ -82,7 +82,7 @@ export const BASE: Scenario = {
   latencySpread: 2,
   providerOverrides: [],
   workers: 4,
-  workerMaxMessages: 10,
+  workerLanes: 10,
   plannerTickMs: 15_000,
   plannerPageSize: 500,
   reconcileDelayMs: 10 * 60_000,

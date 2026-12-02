@@ -10,7 +10,7 @@ import type { ConfigOf, Env, ProcessName, Section, SectionConfigs } from './type
 
 /**
  * Environment variables of spec §11, validated once at start-up (R24). Each process declares the
- * sections it needs (PROFILES), so `ops-api` does not need SQS and the planner does not need the
+ * sections it needs (PROFILES), so `reconcile` does not need SQS and the planner does not need the
  * internal API URL.
  */
 
@@ -113,13 +113,7 @@ function sectionOf<S extends Section>(
       case SECTION.WORKER:
         return {
           concurrency: num('WORKER_CONCURRENCY'),
-          maxMessages: num('WORKER_MAX_MESSAGES'),
           waitMs: num('WORKER_WAIT_MS'),
-        };
-      case SECTION.OPS:
-        return {
-          port: num('OPS_API_PORT'),
-          ...(typeof v.OPS_API_KEY === 'string' ? { apiKey: v.OPS_API_KEY } : {}),
         };
     }
   })();

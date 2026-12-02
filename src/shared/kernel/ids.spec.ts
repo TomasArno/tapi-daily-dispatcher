@@ -33,11 +33,23 @@ describe('ids', () => {
   });
 
   it('accepts provider names with spaces and accents up to 128 characters', () => {
-    expect(parseProviderId('Mercado Pago')).toEqual({ ok: true, value: 'Mercado Pago' });
-    expect(parseProviderId('Pagó Fácil')).toEqual({ ok: true, value: 'Pagó Fácil' });
-    expect(parseProviderId('  acme  ')).toEqual({ ok: true, value: 'acme' });
+    expect(parseProviderId('mercado pago')).toEqual({ ok: true, value: 'mercado pago' });
+    expect(parseProviderId('pagó fácil')).toEqual({ ok: true, value: 'pagó fácil' });
     expect(parseProviderId(` ${'p'.repeat(128)} `).ok).toBe(true);
     expect(parseProviderId('p'.repeat(129)).ok).toBe(false);
+  });
+
+  it('folds case, padding and Unicode form into one provider', () => {
+    const spellings = ['Pagó Fácil', '  pagó fácil ', 'PAGÓ FÁCIL', 'Pagó Fácil'];
+    const parsed = spellings.map((raw) => parseProviderId(raw));
+
+    expect(parsed).toEqual(spellings.map(() => ({ ok: true, value: 'pagó fácil' })));
+  });
+
+  it('keeps the spelling of the source row in the rejection', () => {
+    const parsed = parseProviderId(' Ac\tme ');
+
+    expect(parsed).toMatchObject({ ok: false, error: { raw: ' Ac\tme ' } });
   });
 
   it('rejects empty, blank or control-character provider ids', () => {
@@ -46,8 +58,9 @@ describe('ids', () => {
     expect(isProviderId('   ')).toBe(false);
     expect(isProviderId('ac\tme')).toBe(false);
     expect(isProviderId('ac\u0007me')).toBe(false);
-    // Only the normalised form is a ProviderId.
+    // Only the canonical form is a ProviderId.
     expect(isProviderId(' acme')).toBe(false);
+    expect(isProviderId('Acme')).toBe(false);
     expect(() => toProviderId('')).toThrow(/ProviderId/);
   });
 

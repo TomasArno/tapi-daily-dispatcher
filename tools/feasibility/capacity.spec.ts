@@ -10,7 +10,11 @@ import {
 } from './capacity.js';
 import { DEFAULT_OPTIONS } from './constants/capacity.constants.js';
 import { parseCommand } from './cli.js';
+import { formatAssessment } from './format.js';
 import { parseCsv, parseInput, parseJson } from './input.js';
+
+/** The defaults without the per-call overhead, so the arithmetic reads as K × L. */
+const NO_OVERHEAD = { ...DEFAULT_OPTIONS, overheadMs: 0 };
 
 const load = (records: number, p50: number, p95 = p50) => ({
   provider: 'p',
@@ -21,7 +25,7 @@ const load = (records: number, p50: number, p95 = p50) => ({
 
 describe('capacity of one in-flight call per provider', () => {
   it('needs K × L seconds of the day', () => {
-    const result = assessProvider(load(10_000, 800), DEFAULT_OPTIONS);
+    const result = assessProvider(load(10_000, 800), NO_OVERHEAD);
 
     expect(result.requiredSeconds).toBe(8_000);
     expect(result.utilisation).toBeCloseTo(8_000 / 86_400, 10);
@@ -38,13 +42,13 @@ describe('capacity of one in-flight call per provider', () => {
 
   it('gives the smallest concurrency that brings the provider under the target', () => {
     // 108 000 records × 1 s = 108 000 s; budget 0.7 × 86 400 = 60 480 s → 2 lanes.
-    const result = assessProvider(load(108_000, 1_000), DEFAULT_OPTIONS);
+    const result = assessProvider(load(108_000, 1_000), NO_OVERHEAD);
 
     expect(result.verdict).toBe('does_not_fit');
     expect(result.minConcurrency).toBe(2);
     expect(result.capacityRecords).toBe(60_480);
     // Exactly at the budget still fits with one lane.
-    expect(assessProvider(load(60_480, 1_000), DEFAULT_OPTIONS).minConcurrency).toBe(1);
+    expect(assessProvider(load(60_480, 1_000), NO_OVERHEAD).minConcurrency).toBe(1);
   });
 
   it('uses the lognormal mean, not the median, when a p95 is given', () => {
@@ -62,11 +66,31 @@ describe('capacity of one in-flight call per provider', () => {
     expect(assessProvider(load(1_000, 800), options).requiredSeconds).toBeCloseTo(1_500, 6);
   });
 
+  it('charges 100 ms of queue and database time per call by default', () => {
+    expect(DEFAULT_OPTIONS.overheadMs).toBe(100);
+    expect(assessProvider(load(1_000, 800), DEFAULT_OPTIONS).requiredSeconds).toBeCloseTo(900, 6);
+
+    const command = parseCommand(['--records', '10', '--providers', '1']);
+
+    expect(command).toMatchObject({ kind: 'run', plan: { options: { overheadMs: 100 } } });
+  });
+
+  it('says in the report what the numbers assume', () => {
+    const text = formatAssessment('current', assess([load(1_000, 800)]), null);
+
+    expect(text).toContain('assumes: one call in flight per provider');
+    expect(text).toContain('plus 100 ms of queue and database round trips');
+    expect(text).toContain('1 call(s) per record');
+  });
+
   it('totals average and peak rate, verdict counts and lanes needed', () => {
-    const result = assess([
-      { ...load(200_000, 1_000), provider: 'big' },
-      { ...load(1_000, 500), provider: 'small' },
-    ]);
+    const result = assess(
+      [
+        { ...load(200_000, 1_000), provider: 'big' },
+        { ...load(1_000, 500), provider: 'small' },
+      ],
+      NO_OVERHEAD,
+    );
 
     expect(result.providers.map((p) => p.provider)).toEqual(['big', 'small']);
     expect(result.totals).toMatchObject({

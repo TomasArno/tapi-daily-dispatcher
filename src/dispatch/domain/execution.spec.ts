@@ -5,6 +5,7 @@ import { Execution } from './execution.js';
 import {
   AttemptOutOfOrderError,
   ExecutionAlreadyTerminalError,
+  InvalidExecutionSnapshotError,
   InvalidExecutionTransitionError,
 } from './execution-errors.js';
 
@@ -35,6 +36,14 @@ const retryable = (attempt: number, finishedAt = 200): AttemptCompletion =>
 
 const started = (): Execution =>
   Execution.startFirstAttempt({ ...identity, now: 100, maxAttempts: MAX });
+
+function done(): Execution {
+  const execution = started();
+
+  execution.completeAttempt(completion(), schedule(0));
+
+  return execution;
+}
 
 function scheduledAfter(attempts: number): Execution {
   const execution = started();
@@ -426,6 +435,57 @@ describe('Execution: persistence', () => {
     const copy = Execution.fromSnapshot(execution.toSnapshot());
 
     expect(copy.toSnapshot()).toEqual(execution.toSnapshot());
+  });
+
+  it('rebuilds every state the aggregate can reach', () => {
+    const failedUnsent = started();
+    const exhausted = started();
+    const expired = scheduledAfter(1);
+    const parked = Execution.parkNew({ ...identity, until: 500, now: 100, deadline: DEADLINE });
+
+    failedUnsent.completeAttempt(
+      completion({ outcome: 'invalid_request', verdict: 'non_retryable', result: null }),
+      schedule(0),
+    );
+    exhausted.completeAttempt(retryable(1), schedule(300, 1));
+    expired.markRetryEnqueued(300);
+    expired.expire(400);
+
+    for (const execution of [started(), done(), failedUnsent, exhausted, expired, parked]) {
+      expect(Execution.fromSnapshot(execution.toSnapshot()).status).toBe(execution.status);
+    }
+  });
+
+  it.each([
+    ['succeeded without a result', () => ({ ...done().toSnapshot(), result: null })],
+    ['in_progress with a retry time', () => ({ ...started().toSnapshot(), nextAttemptAt: 500 })],
+    [
+      'in_progress without an open attempt',
+      () => ({ ...done().toSnapshot(), result: null, status: 'in_progress' as const }),
+    ],
+    [
+      'retry_scheduled without a retry time',
+      () => ({ ...scheduledAfter(1).toSnapshot(), nextAttemptAt: null }),
+    ],
+    [
+      'retry_scheduled with a result',
+      () => ({ ...scheduledAfter(1).toSnapshot(), result: done().toSnapshot().result }),
+    ],
+    [
+      'expired with an attempt still open',
+      () => ({ ...started().toSnapshot(), status: 'expired' as const }),
+    ],
+    ['short of the attempts it started', () => ({ ...done().toSnapshot(), attemptsStarted: 2 })],
+  ])('refuses a snapshot that is %s', (_name, snapshot) => {
+    expect(() => Execution.fromSnapshot(snapshot())).toThrow(InvalidExecutionSnapshotError);
+  });
+
+  it('names the execution, the status and the problem in the error', () => {
+    const snapshot = { ...done().toSnapshot(), result: null };
+
+    expect(() => Execution.fromSnapshot(snapshot)).toThrow(
+      'Execution rec-1:2026-11-30 cannot be succeeded: result is missing',
+    );
   });
 
   it('hands out snapshots that cannot alter the aggregate', () => {

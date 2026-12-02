@@ -52,8 +52,39 @@ describe('describeError', () => {
     ['Authorization: Basic dXNlcjpwYXNz', 'Authorization: Basic [redacted]'],
     ['GET /x?id=1&token=abc123&y=2', 'GET /x?id=1&token=[redacted]&y=2'],
     ['GET /x?apiKey=k1', 'GET /x?apiKey=[redacted]'],
+    ['aws_secret_access_key=wJalr/XUtn+FEMI', 'aws_secret_access_key=[redacted]'],
+    [
+      'POST /token client_id=app&client_secret=s3cr3t',
+      'POST /token client_id=app&client_secret=[redacted]',
+    ],
+    [
+      'GET https://bucket.s3.amazonaws.com/k?X-Amz-Credential=AKIA%2F20261202&X-Amz-Signature=9f3a&X-Amz-Expires=60',
+      'GET https://bucket.s3.amazonaws.com/k?X-Amz-Credential=[redacted]&X-Amz-Signature=[redacted]&X-Amz-Expires=60',
+    ],
+    [
+      'rejected header x-api-key: k-123 by upstream',
+      'rejected header x-api-key: [redacted] by upstream',
+    ],
+    ['X-Amz-Security-Token: FwoGZXIvYXdz', 'X-Amz-Security-Token: [redacted]'],
+    ['cookie: sid=abc; csrf=def', 'cookie: [redacted]'],
+    ['bad body {"user":"u","password":"hunter2"}', 'bad body {"user":"u","password":"[redacted]"}'],
+    ["config { clientSecret: 'abc', port: 1 }", "config { clientSecret: '[redacted]', port: 1 }"],
+    ['password="two words" rejected', 'password="[redacted]" rejected'],
+    [
+      'fetch https://ghp_Ab12Cd34@git.example/repo failed',
+      'fetch https://[redacted]@git.example/repo failed',
+    ],
   ])('scrubs %s', (message, expected) => {
     expect(describeError(new Error(message)).error).toBe(expected);
+  });
+
+  it.each([
+    'invalid token: unexpected end of input',
+    'Unexpected token \'a\', "abc" is not valid JSON',
+    'see https://docs.example/guide and mail ops@example.com',
+    'API_KEY: must be at least 16 characters',
+  ])('leaves %s as it is', (message) => {
+    expect(describeError(new Error(message)).error).toBe(message);
   });
 
   // With an earlier, quadratic URL pattern this input took about 100 s. The window keeps any

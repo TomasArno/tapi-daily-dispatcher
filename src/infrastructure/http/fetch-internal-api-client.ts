@@ -1,7 +1,7 @@
 import type { ApiCallRequest, CallOutcome, InternalApiClient } from '../../dispatch/index.js';
 import { CALL_OUTCOME_KIND } from '../../dispatch/index.js';
-import type { Clock } from '../../shared/kernel/index.js';
-import { AppError, ERROR_CODE, isSuccessStatus } from '../../shared/kernel/index.js';
+import type { Clock, Result } from '../../shared/kernel/index.js';
+import { AppError, ERROR_CODE, err, isSuccessStatus, ok } from '../../shared/kernel/index.js';
 import {
   BASE_URL_SETTING,
   CALL_FAILURE_REASON,
@@ -43,6 +43,10 @@ export class FetchInternalApiClient implements InternalApiClient {
 
     if (!target.ok) return { kind: CALL_OUTCOME_KIND.INVALID_REQUEST, reason: target.error };
 
+    const headers = headersOf(request);
+
+    if (!headers.ok) return { kind: CALL_OUTCOME_KIND.INVALID_REQUEST, reason: headers.error };
+
     const startedAt = this.clock.now();
     const signal = AbortSignal.timeout(request.timeoutMs);
     /** Milliseconds since the call started; never negative if the clock is adjusted. */
@@ -51,7 +55,7 @@ export class FetchInternalApiClient implements InternalApiClient {
     try {
       const response = await this.fetchImpl(target.value, {
         method: HTTP_METHOD.POST,
-        headers: internalApiHeaders(request),
+        headers: headers.value,
         body: request.body,
         // A redirect could lead anywhere; a 3xx is reported as it is.
         redirect: 'manual',
@@ -90,6 +94,19 @@ export class FetchInternalApiClient implements InternalApiClient {
         reason: describeFailure(error),
       };
     }
+  }
+}
+
+/**
+ * Builds the headers before anything is sent. `fetch` throws a `TypeError` for a value a header
+ * cannot carry, and inside the call that would read as a network failure of the provider: retried
+ * and counted by its breaker. Built here it is a request that can never be sent.
+ */
+function headersOf(request: ApiCallRequest): Result<Headers, string> {
+  try {
+    return ok(new Headers(internalApiHeaders(request)));
+  } catch {
+    return err(CALL_FAILURE_REASON.INVALID_HEADERS);
   }
 }
 

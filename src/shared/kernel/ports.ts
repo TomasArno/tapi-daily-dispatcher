@@ -45,11 +45,11 @@ export interface Metrics {
 
 /**
  * One external dependency a process cannot work without (the database, the queue). Start-up waits
- * for every check to pass and readiness reports them. `check` never rejects: any failure is a
- * down status, so callers need no try/catch around it.
+ * for every check to pass before the process takes any work. `check` never rejects: any failure is
+ * a down status, so callers need no try/catch around it.
  */
 export interface DependencyCheck {
-  /** Stable name used in logs and in the readiness answer: `database`, `queue`. */
+  /** Stable name used in the start-up logs: `database`, `queue`. */
   readonly name: string;
   /** Asks the dependency once; bounded by the adapter's own timeouts. */
   check(): Promise<DependencyStatus>;

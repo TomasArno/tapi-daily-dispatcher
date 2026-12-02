@@ -7,11 +7,11 @@ import {
   dispatchWorld,
   message,
   record,
+  throttleProvider,
 } from '../../../../test/support/dispatch-world.js';
 import { InMemoryExecutionStore } from '../../../infrastructure/in-memory/index.js';
 import { executionIdOf, toRecordId } from '../../../shared/kernel/index.js';
 import { Execution } from '../../domain/execution.js';
-import { pauseProvider } from '../../domain/provider-health.js';
 import type { Delivery } from '../ports/execution-inbox.js';
 import type { SaveExecutionResult } from '../ports/execution-store.js';
 import { ProcessExecution } from './process-execution.js';
@@ -309,6 +309,42 @@ describe('ProcessExecution', () => {
       expect(world.api.calls).toHaveLength(0);
     });
 
+    it('rests the provider while the interrupted call may still be running', async () => {
+      const startedAt = world.clock.now() - world.policy.leaseTtlMs - 1_000;
+      const callEnd =
+        startedAt +
+        world.policy.leaseTtlMs -
+        world.policy.requestTimeoutMs +
+        world.policy.downstreamMaxDurationMs;
+
+      await seedExecution(world, () => inProgressSince(world, startedAt));
+      expect(await useCase(world).execute(delivery({ attempt: 1 }, 2))).toEqual(ACK);
+
+      expect(await world.health.get(ACME)).toMatchObject({
+        blockedUntil: callEnd,
+        blockReason: 'timeout_cooldown',
+        consecutiveFailures: 0,
+      });
+      expect((await world.executions.find(ID))?.nextAttemptAt).toBeGreaterThanOrEqual(callEnd);
+    });
+
+    it('does not rest the provider once the interrupted call cannot be running', async () => {
+      await seedExecution(world, () => inProgressSince(world, world.clock.now() - 200_000));
+      await useCase(world).execute(delivery({ attempt: 1 }, 2));
+      expect((await world.health.get(ACME)).blockedUntil).toBeNull();
+    });
+
+    it('rests the provider the open attempt called when the record has moved', async () => {
+      world.catalog.upsert(record('rec-1', GLOBEX));
+      await seedExecution(world, () =>
+        inProgressSince(world, world.clock.now() - world.policy.leaseTtlMs - 1_000),
+      );
+      await useCase(world).execute(delivery({ attempt: 1, provider: GLOBEX }, 2));
+
+      expect((await world.health.get(ACME)).blockReason).toBe('timeout_cooldown');
+      expect((await world.health.get(GLOBEX)).blockedUntil).toBeNull();
+    });
+
     it('acks an in-progress execution receiving a message for another attempt', async () => {
       await seedExecution(world, () => inProgressSince(world, world.clock.now() - 1_000));
       expect(await useCase(world).execute(delivery({ attempt: 2 }))).toEqual(ACK);
@@ -318,9 +354,7 @@ describe('ProcessExecution', () => {
 
   describe('step 5: provider paused', () => {
     beforeEach(async () => {
-      const paused = pauseProvider(await world.health.get(ACME), world.clock.now() + 60_000);
-
-      await world.health.save(paused);
+      await throttleProvider(world.health, ACME, world.clock.now() + 60_000);
     });
 
     it('holds for the remaining pause while the message has holds left', async () => {
@@ -334,9 +368,7 @@ describe('ProcessExecution', () => {
     it('caps a hold at maxHoldMs', async () => {
       world = dispatchWorld({ policy: { maxHoldMs: 5_000 } });
       world.catalog.upsert(record('rec-1'));
-      await world.health.save(
-        pauseProvider(await world.health.get(ACME), world.clock.now() + 60_000),
-      );
+      await throttleProvider(world.health, ACME, world.clock.now() + 60_000);
       expect(await useCase(world).execute(delivery())).toEqual({ kind: 'hold', forMs: 5_000 });
     });
 
@@ -357,7 +389,7 @@ describe('ProcessExecution', () => {
     it('expires a never-started execution instead of parking it past the deadline', async () => {
       const deadline = world.calendar.deadlineOf(TODAY);
 
-      await world.health.save(pauseProvider(await world.health.get(ACME), deadline + 60_000));
+      await throttleProvider(world.health, ACME, deadline + 60_000);
       const disposition = await useCase(world).execute(
         delivery({}, world.policy.maxHoldsPerMessage),
       );
@@ -374,7 +406,7 @@ describe('ProcessExecution', () => {
       await seedExecution(world, () => retryScheduledAfterAttempt1(world, world.clock.now()));
       const deadline = world.calendar.deadlineOf(TODAY);
 
-      await world.health.save(pauseProvider(await world.health.get(ACME), deadline));
+      await throttleProvider(world.health, ACME, deadline);
       await useCase(world).execute(delivery({ attempt: 2 }, world.policy.maxHoldsPerMessage));
       expect((await world.executions.find(ID))?.toSnapshot()).toMatchObject({
         status: 'expired',
@@ -402,6 +434,68 @@ describe('ProcessExecution', () => {
       });
       expect(world.api.calls).toHaveLength(0);
       expect(world.metrics.count('dispatch.message', { outcome: 'lease_conflict' })).toBe(1);
+    });
+  });
+
+  describe('step 6: lease that no longer covers a call', () => {
+    const SLOW = 20_000;
+
+    it('holds without opening an attempt when taking the lease was slow', async () => {
+      const leases = world.leases;
+      const process = new ProcessExecution({
+        ...world,
+        leases: {
+          current: (provider) => leases.current(provider),
+          release: (lease) => leases.release(lease),
+          acquire: async (provider, owner, ttlMs) => {
+            const lease = await leases.acquire(provider, owner, ttlMs);
+
+            world.clock.advance(SLOW);
+
+            return lease;
+          },
+        },
+      });
+
+      expect(await process.execute(delivery())).toEqual({
+        kind: 'hold',
+        forMs: world.policy.leaseConflictHoldMs,
+      });
+      expect(await world.executions.find(ID)).toBeNull();
+      expect(await world.leases.current(ACME)).toBeNull();
+      expect(world.api.calls).toHaveLength(0);
+    });
+
+    it('closes the open attempt without calling when saving it was slow', async () => {
+      const executions = new RacingExecutionStore();
+
+      executions.beforeNextSave = () => {
+        world.clock.advance(SLOW);
+
+        return Promise.resolve();
+      };
+
+      expect(await useCase(world, executions).execute(delivery())).toEqual(ACK);
+      const execution = await executions.find(ID);
+
+      expect(execution?.status).toBe('retry_scheduled');
+      expect(execution?.lastAttempt?.outcome).toBe('interrupted');
+      expect(world.api.calls).toHaveLength(0);
+      expect((await world.health.get(ACME)).blockedUntil).toBeNull();
+      expect(world.metrics.count('dispatch.message', { outcome: 'lease_expiring' })).toBe(1);
+    });
+
+    it('calls while the lease still covers the whole timeout', async () => {
+      const executions = new RacingExecutionStore();
+
+      executions.beforeNextSave = () => {
+        world.clock.advance(world.policy.leaseTtlMs - world.policy.requestTimeoutMs);
+
+        return Promise.resolve();
+      };
+
+      await useCase(world, executions).execute(delivery());
+      expect(world.api.calls).toHaveLength(1);
     });
   });
 
@@ -466,6 +560,24 @@ describe('ProcessExecution', () => {
       await expect(useCase(world).execute(delivery())).rejects.toThrow('socket exploded');
       expect(await world.leases.current(ACME)).toBeNull();
       expect((await world.executions.find(ID))?.status).toBe('in_progress');
+    });
+
+    it('acks a finished attempt even when the release fails', async () => {
+      const leases = world.leases;
+      const process = new ProcessExecution({
+        ...world,
+        leases: {
+          current: (provider) => leases.current(provider),
+          acquire: (provider, owner, ttlMs) => leases.acquire(provider, owner, ttlMs),
+          release: () => Promise.reject(new Error('connection lost')),
+        },
+      });
+
+      expect(await process.execute(delivery())).toEqual(ACK);
+      expect((await world.executions.find(ID))?.status).toBe('succeeded');
+      expect(world.logger.entries).toContainEqual(
+        expect.objectContaining({ level: 'warn', message: 'provider lease release failed' }),
+      );
     });
   });
 });

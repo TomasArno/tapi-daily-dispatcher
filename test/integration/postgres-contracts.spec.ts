@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FakeClock } from '../../src/infrastructure/in-memory/index.js';
+import { Execution } from '../../src/dispatch/index.js';
+import {
+  CapturingLogger,
+  CapturingMetrics,
+  FakeClock,
+} from '../../src/infrastructure/in-memory/index.js';
 import {
   PostgresExecutionStore,
   PostgresPayloadStore,
@@ -17,7 +22,13 @@ import { providerHealthStoreContract } from '../contracts/provider-health-store.
 import { providerLeaseStoreContract } from '../contracts/provider-lease-store.contract.js';
 import { queryCatalogContract } from '../contracts/query-catalog.contract.js';
 import type { Pool } from 'pg';
-import { toRecordId } from '../../src/shared/kernel/index.js';
+import {
+  METRIC,
+  executionIdOf,
+  toBusinessDate,
+  toProviderId,
+  toRecordId,
+} from '../../src/shared/kernel/index.js';
 import type { SourceRowInput } from '../contracts/query-catalog.contract.js';
 import type { TestSchema } from '../support/postgres.js';
 import { connectPostgres, createTestSchema } from '../support/postgres.js';
@@ -134,6 +145,70 @@ describe.skipIf(pool === null)('postgres adapters', () => {
     store: new PostgresPayloadStore(await fresh(), { schema: schema() }),
     dispose: noop,
   }));
+
+  describe('stored executions that cannot be rebuilt', () => {
+    const day = toBusinessDate('2026-11-30');
+    const started = (id: string): Execution =>
+      Execution.startFirstAttempt({
+        recordId: toRecordId(id),
+        businessDate: day,
+        provider: toProviderId('acme'),
+        now: T0,
+        maxAttempts: 5,
+      });
+
+    it('are skipped by the sweeps, logged and counted', async () => {
+      const p = await fresh();
+      const logger = new CapturingLogger();
+      const metrics = new CapturingMetrics();
+      const store = new PostgresExecutionStore(p, { schema: schema(), logger, metrics });
+      const table = `"${schema()}"."executions"`;
+
+      for (const id of ['a', 'b', 'c']) await store.save(started(id));
+
+      // "a" loses its attempt history. "b" claims to wait for a retry with its attempt still open.
+      await p.query(`UPDATE ${table} SET attempts = '[]'::jsonb WHERE record_id = 'a'`);
+      await p.query(
+        `UPDATE ${table} SET status = 'retry_scheduled', next_attempt_at = $1 WHERE record_id = 'b'`,
+        [T0],
+      );
+
+      const stuck = await store.listStuck({ startedBefore: T0 + 1, limit: 10 });
+      const due = await store.listDueRetries({ now: T0 + 1, enqueuedBefore: T0 + 1, limit: 10 });
+      const open: string[] = [];
+      let cursor: string | null = null;
+
+      do {
+        const page = await store.listOpen(day, cursor, 1);
+
+        open.push(...page.items.map((execution) => execution.recordId));
+        cursor = page.nextCursor;
+      } while (cursor !== null);
+
+      expect(stuck.map((execution) => execution.recordId)).toEqual(['c']);
+      expect(due).toEqual([]);
+      expect(open).toEqual(['c']);
+      expect(metrics.count(METRIC.DISPATCH_UNREADABLE_EXECUTION)).toBe(4);
+      expect(logger.entries.map((entry) => entry.fields.recordId).sort()).toEqual([
+        'a',
+        'a',
+        'b',
+        'b',
+      ]);
+    });
+
+    it('still fail a read by id', async () => {
+      const p = await fresh();
+      const store = new PostgresExecutionStore(p, { schema: schema() });
+
+      await store.save(started('a'));
+      await p.query(
+        `UPDATE "${schema()}"."executions" SET attempts = '[]'::jsonb WHERE record_id = 'a'`,
+      );
+
+      await expect(store.find(executionIdOf(toRecordId('a'), day))).rejects.toThrow();
+    });
+  });
 
   describe('query plans', () => {
     it('serves the slot listing from the slot expression index', async () => {

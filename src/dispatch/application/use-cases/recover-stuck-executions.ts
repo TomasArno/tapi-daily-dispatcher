@@ -1,6 +1,7 @@
 import { METRIC } from '../../../shared/kernel/index.js';
 import type { Execution } from '../../domain/execution.js';
 import { SAVE_RESULT_KIND } from '../constants/port-results.constants.js';
+import { coolInterruptedProvider } from './cool-interrupted-provider.js';
 import { retryScheduleFor } from './retry-schedule.js';
 import type { RecoverStuckExecutionsDeps } from './types/recover-stuck-executions.types.js';
 
@@ -24,8 +25,13 @@ export class RecoverStuckExecutions {
     return recovered;
   }
 
-  /** Recovers one execution; false when a concurrent update won and its state stands. */
+  /**
+   * Recovers one execution; false when a concurrent update won and its state stands, or when the
+   * provider could not be rested first and the next run has to try again.
+   */
   private async recover(execution: Execution, now: number): Promise<boolean> {
+    if (!(await coolInterruptedProvider(this.deps, execution, now))) return false;
+
     const health = await this.deps.health.get(execution.provider);
 
     execution.recoverInterrupted(

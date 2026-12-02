@@ -94,7 +94,7 @@ describe('runWorkerLoop', () => {
     ).toBe(160_000);
   });
 
-  it('gives shutdown the batch in hand, the long poll in flight and the closing margin', () => {
+  it('gives shutdown the message in hand, the long poll in flight and the closing margin', () => {
     // With the production defaults this is 55 s, which is why ECS stopTimeout is set to 60 s.
     expect(workerShutdownBudgetMs({ waitMs: 10_000, requestTimeoutMs: 30_000 })).toBe(55_000);
   });
@@ -120,11 +120,11 @@ describe('runWorkerLoop', () => {
     expect(calls).toBe(0);
   });
 
-  it('finishes and acks the batch in flight when shutdown arrives mid-processing (R25)', async () => {
+  it('finishes and acks the messages in hand when shutdown arrives mid-processing (R25)', async () => {
     const clock = new FakeClock(0);
     const queue = new InMemoryFifoQueue({ clock });
 
-    // a and b are in different groups, so one receive takes both; c waits behind a.
+    // a and b are in different groups, so each lane takes one; c waits behind a.
     await queue.enqueue(
       [message('a'), message('b', { provider: GLOBEX }), message('c')].map((m) =>
         queuedMessageOf(m),
@@ -149,7 +149,7 @@ describe('runWorkerLoop', () => {
       processor,
       logger,
       metrics: new CapturingMetrics(),
-      options: { maxMessages: 10, waitMs: 0 },
+      options: { waitMs: 0 },
     });
 
     const controller = new AbortController();

@@ -11,5 +11,7 @@ export const BASE_URL_SETTING = 'INTERNAL_API_BASE_URL';
 export const CALL_FAILURE_REASON = {
   /** A 2xx answer over the size cap; storing it cut off would be silent data loss. */
   RESPONSE_TOO_LARGE: 'response_too_large',
+  /** The headers could not be built from the record's values; nothing was sent. */
+  INVALID_HEADERS: 'invalid request headers',
   UNKNOWN: 'unknown',
 } as const;

@@ -150,7 +150,7 @@ export interface Scenario {
     readonly profile: Partial<ProviderProfile>;
   }[];
   readonly workers: number;
-  readonly workerMaxMessages: number;
+  readonly workerLanes: number;
   readonly plannerTickMs: number;
   readonly plannerPageSize: number;
   readonly reconcileDelayMs: number;

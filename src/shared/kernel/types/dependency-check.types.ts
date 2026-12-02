@@ -3,9 +3,6 @@ import type {
   DEPENDENCY_STATUS,
 } from '../constants/dependency-check.constants.js';
 
-/** Outcome of a dependency check, as the constant names it. */
-export type DependencyStatusName = (typeof DEPENDENCY_STATUS)[keyof typeof DEPENDENCY_STATUS];
-
 /** Why a dependency is down. */
 export type DependencyProblem = (typeof DEPENDENCY_PROBLEM)[keyof typeof DEPENDENCY_PROBLEM];
 

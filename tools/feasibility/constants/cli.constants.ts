@@ -30,7 +30,9 @@ Input (one of):
 
 Model:
   --target <u>            utilisation target in (0, 1] (default ${DEFAULT_OPTIONS.utilisationTarget})
-  --overhead-ms <ms>      per-call cost outside the API: queue + database round trips (default 0)
+  --overhead-ms <ms>      time the provider's lane stays busy per call outside the API, from
+                          receiving the message to deleting it: queue and database round trips
+                          (default ${DEFAULT_OPTIONS.overheadMs})
   --calls-per-record <x>  1 + expected retries per record (default 1)
   --scale <n>             also assess the same providers with n times the records
 

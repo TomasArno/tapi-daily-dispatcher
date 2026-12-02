@@ -1,5 +1,5 @@
 import { sourceTable } from '../slot-expression.js';
-import { qualified } from '../sql.js';
+import { qualified, quoteLiteral } from '../sql.js';
 import { SOURCE_ID_TYPE } from './constants/migration.constants.js';
 import type { Migration } from './types/migration.types.js';
 
@@ -11,17 +11,27 @@ export const migration0001: Migration = {
     /** Schema-qualified name of one of the system tables. */
     const t = (name: string): string => qualified(schema, name);
     const idType = sourceIdType === SOURCE_ID_TYPE.TEXT ? 'TEXT' : 'BIGINT';
+    const source = sourceTable(sourceSchema);
 
     return [
-      // The source table is not ours: this only makes local and test databases usable. Its
-      // primary key already serves keyset listAll. Its slot index is NOT built here: that needs
-      // CREATE INDEX CONCURRENTLY, which cannot run in a transaction (see ensureSlotIndex).
-      `CREATE TABLE IF NOT EXISTS ${sourceTable(sourceSchema)} (
-         id ${idType} PRIMARY KEY,
-         provider TEXT NOT NULL,
-         endpoint TEXT NOT NULL,
-         body JSONB NOT NULL
-       )`,
+      // The source table is not ours: this only makes local and test databases usable. The
+      // existence check comes first because CREATE TABLE IF NOT EXISTS asks for CREATE on the
+      // schema even when the table is there, and the migrator has no such right over a table
+      // that belongs to another team. Its primary key already serves keyset listAll. Its slot
+      // index is NOT built here: that needs CREATE INDEX CONCURRENTLY, which cannot run in a
+      // transaction (see ensureSlotIndex).
+      `DO $stand_in$
+       BEGIN
+         IF to_regclass(${quoteLiteral(source)}) IS NULL THEN
+           CREATE TABLE ${source} (
+             id ${idType} PRIMARY KEY,
+             provider TEXT NOT NULL,
+             endpoint TEXT NOT NULL,
+             body JSONB NOT NULL
+           );
+         END IF;
+       END
+       $stand_in$`,
 
       // COLLATE "C" so keyset order matches plain string comparison, whatever the database locale.
       `CREATE TABLE ${t('executions')} (

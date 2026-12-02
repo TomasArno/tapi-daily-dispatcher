@@ -14,7 +14,7 @@ const config = loadConfigOrExit('worker');
 const app = composeWorker(config);
 
 exitOnFatalErrors(app.logger);
-// After SIGTERM: loops stop receiving, in-flight batches finish, then the pools close.
+// After SIGTERM: lanes stop receiving, each finishes the message it has, then the pools close.
 const shutdownBudgetMs = workerShutdownBudgetMs({
   waitMs: config.worker.waitMs,
   requestTimeoutMs: config.policy.requestTimeoutMs,
@@ -39,7 +39,6 @@ const heartbeat = new FileHeartbeat(
 app.logger.info('worker started', {
   commit: config.build.commit,
   concurrency: config.worker.concurrency,
-  maxMessages: config.worker.maxMessages,
   poolSize: app.poolSize,
   shutdownBudgetMs,
 });

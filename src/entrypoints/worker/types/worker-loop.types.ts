@@ -2,9 +2,9 @@ import type { Logger } from '../../../shared/kernel/index.js';
 
 /** Settings and collaborators of the worker loops. */
 export interface WorkerLoopOptions {
-  /** `DrainInbox.runOnce`: receive, process, ack/hold; resolves with how many it handled. */
+  /** `DrainInbox.runOnce`: receive one message, process it, ack/hold; resolves with how many it handled. */
   readonly runOnce: () => Promise<number>;
-  /** How many loops run in parallel. */
+  /** How many lanes run in parallel. */
   readonly concurrency: number;
   readonly logger: Logger;
   /** Pause after an empty receive. SQS long-polls, so 0 there; in-memory queues need a pause. */

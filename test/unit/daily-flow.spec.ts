@@ -61,7 +61,7 @@ describe('a business day over the in-memory adapters', () => {
       processor: new ProcessExecution(world),
       logger: world.logger,
       metrics: world.metrics,
-      options: { maxMessages: 3, waitMs: 0 },
+      options: { waitMs: 0 },
     });
 
     const deadline = world.calendar.deadlineOf(TODAY);
@@ -100,7 +100,7 @@ describe('a business day over the in-memory adapters', () => {
     world.clock.set(deadline);
     const report = await new ReconcileDay({
       ...world,
-      options: { pageSize: 10, missingSampleSize: 5 },
+      options: { pageSize: 10, missingSampleSize: 5, leaseTtlMs: world.policy.leaseTtlMs },
     }).execute(TODAY);
 
     expect(report).toMatchObject({ missing: { count: 0 }, completionRate: 1, expiredNow: 0 });

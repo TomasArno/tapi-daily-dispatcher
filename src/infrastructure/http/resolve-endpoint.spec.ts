@@ -57,22 +57,97 @@ describe('resolveEndpoint', () => {
     expect(resolveEndpoint(endpoint, BASE).ok).toBe(false);
   });
 
-  it('keeps ".." traversal inside the origin, never outside it', () => {
-    expect(resolved('/v1/../../admin')).toBe('https://api.internal.example:8443/admin');
-    expect(resolved('/../../../etc')).toBe('https://api.internal.example:8443/etc');
+  it.each([
+    ['/v1/../../admin', 'dot segment in the endpoint path'],
+    ['/../../../etc', 'dot segment in the endpoint path'],
+    ['/v1/./q', 'dot segment in the endpoint path'],
+    ['v1/..', 'dot segment in the endpoint path'],
+    ['https://api.internal.example:8443/v1/../admin', 'dot segment in the endpoint path'],
+    ['/a/%2e%2e/admin', 'encoded dot, slash or backslash in the endpoint path'],
+    ['/a/%2E./admin', 'encoded dot, slash or backslash in the endpoint path'],
+    ['/%2F%2Fevil.example/x', 'encoded dot, slash or backslash in the endpoint path'],
+    ['/a%5c..%5cadmin', 'encoded dot, slash or backslash in the endpoint path'],
+    ['/v1/q#section', 'fragment not allowed'],
+    ['/v1/q?a=1#b', 'fragment not allowed'],
+  ])('rejects %s', (endpoint, reason) => {
+    expect(resolveEndpoint(endpoint, BASE)).toEqual({ ok: false, error: reason });
   });
 
-  it('does not let encoded slashes or dots change the host', () => {
-    expect(resolved('/%2F%2Fevil.example/x')).toBe(
-      'https://api.internal.example:8443/%2F%2Fevil.example/x',
-    );
-    expect(resolved('/%2e%2e/x')).toBe('https://api.internal.example:8443/x');
+  it('accepts dots that are part of a segment name', () => {
+    expect(resolved('/v1/report.json')).toBe('https://api.internal.example:8443/v1/report.json');
+    expect(resolved('/v1/..hidden/q')).toBe('https://api.internal.example:8443/v1/..hidden/q');
   });
 
-  it('treats a same-scheme host without slashes as a path on the base origin', () => {
-    expect(resolved('https:evil.example/x')).toBe(
-      'https://api.internal.example:8443/evil.example/x',
+  it('leaves encoded separators in the query alone', () => {
+    expect(resolved('/v1/q?next=%2Fv2%2F..%2Fq')).toBe(
+      'https://api.internal.example:8443/v1/q?next=%2Fv2%2F..%2Fq',
     );
+  });
+
+  it('reads a scheme without slashes as a URL of its own, which is another origin', () => {
+    expect(resolveEndpoint('https:evil.example/x', BASE)).toEqual({
+      ok: false,
+      error: 'endpoint outside the allowed origin',
+    });
+  });
+
+  it('keeps a first segment with a colon as a path', () => {
+    expect(resolved('/v1:batch')).toBe('https://api.internal.example:8443/v1:batch');
+  });
+
+  it('reads a bare first segment with a colon as a scheme and refuses it', () => {
+    expect(resolveEndpoint('v1:batch', BASE)).toEqual({
+      ok: false,
+      error: 'unsupported scheme',
+    });
+  });
+
+  describe('with a base URL that has a path', () => {
+    const STAGE = new URL('https://gateway.example/prod/');
+
+    const under = (endpoint: string, base = STAGE): string | null => {
+      const result = resolveEndpoint(endpoint, base);
+
+      return result.ok ? result.value.href : null;
+    };
+
+    it('resolves an endpoint with a leading slash under the base path', () => {
+      expect(under('/v1/q')).toBe('https://gateway.example/prod/v1/q');
+    });
+
+    it('resolves a relative endpoint and a query under the base path', () => {
+      expect(under('v1/q?a=1')).toBe('https://gateway.example/prod/v1/q?a=1');
+    });
+
+    it('treats a base path without a trailing slash as a directory', () => {
+      expect(under('/v1/q', new URL('https://gateway.example/prod'))).toBe(
+        'https://gateway.example/prod/v1/q',
+      );
+    });
+
+    it('ignores the query of the base URL', () => {
+      expect(under('/v1/q', new URL('https://gateway.example/prod/?debug=1'))).toBe(
+        'https://gateway.example/prod/v1/q',
+      );
+    });
+
+    it('accepts an absolute URL under the base path', () => {
+      expect(under('https://gateway.example/prod/v1/q')).toBe('https://gateway.example/prod/v1/q');
+    });
+
+    it.each(['https://gateway.example/admin', 'https://gateway.example/production/v1/q'])(
+      'rejects %s as outside the base path',
+      (endpoint) => {
+        expect(resolveEndpoint(endpoint, STAGE)).toEqual({
+          ok: false,
+          error: 'endpoint outside the base path',
+        });
+      },
+    );
+
+    it('rejects an encoded climb out of the base path', () => {
+      expect(under('/a/%2e%2e/admin')).toBeNull();
+    });
   });
 
   it('explains why in the error', () => {

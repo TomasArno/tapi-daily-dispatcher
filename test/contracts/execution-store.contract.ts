@@ -157,6 +157,29 @@ export function executionStoreContract(makeHarness: () => Promise<ExecutionStore
         });
       });
 
+      it('round-trips an inline body with NUL characters', async () => {
+        const execution = inProgress({ id: 'r1' });
+        const result = {
+          httpStatus: HTTP_STATUS.OK,
+          body: { kind: RESULT_BODY_KIND.INLINE, text: '{"name":"a\u0000b"}\u0000' },
+        };
+
+        execution.completeAttempt(
+          {
+            attempt: 1,
+            finishedAt: T0 + 20,
+            outcome: CALL_OUTCOME_KIND.HTTP,
+            verdict: VERDICT.SUCCESS,
+            httpStatus: HTTP_STATUS.OK,
+            durationMs: 20,
+            result,
+          },
+          { maxAttempts: 5, deadline: FAR, nextAttemptAt: 0 },
+        );
+        await saved(execution);
+        expect((await store.find(execution.id))?.toSnapshot().result).toEqual(result);
+      });
+
       it('rejects creating an execution that already exists', async () => {
         await saved(inProgress({ id: 'r1' }));
         expect(await store.save(inProgress({ id: 'r1', startedAt: T0 + 1 }))).toEqual({

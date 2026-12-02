@@ -4,7 +4,7 @@ import type { PROFILES } from '../constants/env.constants.js';
 /** Settings every process shares: build, logging, the business-day boundary and the policy. */
 export interface BaseConfig {
   readonly logLevel: string;
-  /** Which build is running: shown in every log line and in /health/live. */
+  /** Which build is running: shown in every log line. */
   readonly build: { readonly version: string; readonly commit: string };
   readonly businessDayStartOffsetMinutes: number;
   readonly policy: DispatchPolicy;
@@ -27,11 +27,10 @@ export interface SectionConfigs {
     readonly pageSize: number;
   };
   readonly worker: {
+    /** Lanes of the process: how many messages it has in hand at once. */
     readonly concurrency: number;
-    readonly maxMessages: number;
     readonly waitMs: number;
   };
-  readonly ops: { readonly apiKey?: string; readonly port: number };
 }
 
 /** Name of one configuration section. */

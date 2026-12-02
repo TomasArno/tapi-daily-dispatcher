@@ -1,7 +1,7 @@
 /** Connection string, pool size and timeouts in milliseconds; each timeout has a bounded default. */
 export interface PoolOptions {
   readonly connectionString: string;
-  /** Which process opens the pool (`worker`, `ops-api`); shown in `pg_stat_activity`. */
+  /** Which process opens the pool (`worker`, `planner`); shown in `pg_stat_activity`. */
   readonly applicationName?: string;
   readonly max?: number;
   readonly statementTimeoutMs?: number;

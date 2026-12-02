@@ -7,7 +7,10 @@ export interface DaySummary {
   readonly catalogRecords: number;
   readonly executions: number;
   readonly byStatus: Record<ExecutionStatus, number>;
+  /** Records the planner never reached. */
   readonly missing: number;
+  /** Records planned that have no execution. */
+  readonly unprocessed: number;
   readonly expiredByReconcile: number;
   readonly completionRate: number;
 }

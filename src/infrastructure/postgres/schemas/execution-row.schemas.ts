@@ -12,11 +12,15 @@ export const attemptSchema = z.object({
   durationMs: z.number().nullable(),
 });
 
-/** The stored result: its status and where the body lives. */
+/**
+ * The stored result: its status and where the body lives. An inline body is plain `text`, or
+ * `textParts` when the text contained NUL characters (see NUL).
+ */
 export const resultSchema = z.object({
   httpStatus: z.number(),
-  body: z.discriminatedUnion('kind', [
+  body: z.union([
     z.object({ kind: z.literal(RESULT_BODY_KIND.INLINE), text: z.string() }),
+    z.object({ kind: z.literal(RESULT_BODY_KIND.INLINE), textParts: z.array(z.string()).min(2) }),
     z.object({ kind: z.literal(RESULT_BODY_KIND.STORED), ref: z.string(), sizeBytes: z.number() }),
   ]),
 });

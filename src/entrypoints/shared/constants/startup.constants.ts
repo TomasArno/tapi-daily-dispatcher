@@ -1,6 +1,6 @@
 /**
  * How long a process waits for its dependencies before giving up, and how it paces the retries.
- * The deadline stays under the orchestrator's start period (60 s on ECS, see docs/diseno.md §11),
+ * The deadline stays under the orchestrator's start period (60 s on ECS, see docs/diseno.md §6),
  * so a process that cannot start exits on its own with a clear log instead of being killed by a
  * failed health check with none.
  */

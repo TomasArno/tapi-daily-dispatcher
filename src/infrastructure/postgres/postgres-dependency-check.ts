@@ -16,7 +16,7 @@ import { qualified, toNumber } from './sql.js';
 
 /**
  * The database is up when it answers and its schema has every migration this release ships. One
- * query does both, so readiness costs the same as a bare `SELECT 1` and a process never starts
+ * query does both, so the check costs the same as a bare `SELECT 1` and a process never starts
  * against a database the migrator has not caught up. A schema ahead of the code is fine: migrations
  * only add (expand now, remove in a later release, R19), so the release being replaced keeps
  * working while a deploy rolls out.

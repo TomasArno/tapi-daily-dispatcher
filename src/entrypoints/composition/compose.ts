@@ -1,13 +1,9 @@
 import type { SQSClient } from '@aws-sdk/client-sqs';
 import {
   DrainInbox,
-  GetExecution,
-  GetProviderHealth,
-  PauseProvider,
   ProcessExecution,
   PumpDueRetries,
   RecoverStuckExecutions,
-  ResumeProvider,
 } from '../../dispatch/index.js';
 import type { BaseConfig, ConfigOf } from '../../infrastructure/config/index.js';
 import { FetchInternalApiClient } from '../../infrastructure/http/index.js';
@@ -30,20 +26,18 @@ import {
 } from '../../infrastructure/sqs/index.js';
 import { SystemClock, SystemRandom } from '../../infrastructure/system/index.js';
 import { PlanDueSlots } from '../../planning/index.js';
-import { ReconcileDay, SummarizeDay } from '../../reconciliation/index.js';
+import { ReconcileDay } from '../../reconciliation/index.js';
 import { businessCalendar, describeError } from '../../shared/kernel/index.js';
 import {
   DEFAULT_POOL_SIZE,
   MAINTENANCE_BATCH_SIZE,
   MAX_WORKER_POOL_SIZE,
   MISSING_SAMPLE_SIZE,
-  OPS_API_SERVICE,
   RECONCILE_PAGE_SIZE,
   RECONCILE_POOL_SIZE,
 } from './constants/compose.constants.js';
 import type {
   ComposeOptions,
-  OpsApp,
   PlannerApp,
   ReconcileApp,
   Runtime,
@@ -53,7 +47,7 @@ import type {
 /**
  * The composition root (R6): plain constructors, no container, so the dependency graph reads top
  * to bottom and a Lambda cold start does not pay for reflection. Each `compose*` builds only what
- * its process needs (the ops API never opens an SQS client).
+ * its process needs (the reconcile entries never open an SQS client).
  */
 
 /** The clock, randomness, logger, metrics and calendar every process shares. */
@@ -101,7 +95,11 @@ function postgresOf(
       logger: runtime.logger,
       ...(options.sourceSchema === undefined ? {} : { sourceSchema: options.sourceSchema }),
     }),
-    executions: new PostgresExecutionStore(pool, store),
+    executions: new PostgresExecutionStore(pool, {
+      ...store,
+      logger: runtime.logger,
+      metrics: runtime.metrics,
+    }),
     leases: new PostgresProviderLeaseStore(pool, runtime.clock, store),
     health: new PostgresProviderHealthStore(pool, store),
     plannerState: new PostgresPlannerStateStore(pool, store),
@@ -117,8 +115,12 @@ function sqsOf(config: ConfigOf<'planner'>['sqs']): SQSClient {
   });
 }
 
-/** ReconcileDay over the catalog and the executions; shared by every process that reconciles. */
-function reconcileDayOf(runtime: Runtime, pg: ReturnType<typeof postgresOf>): ReconcileDay {
+/** ReconcileDay over the catalog, the executions and the planner's mark; shared by every process that reconciles. */
+function reconcileDayOf(
+  config: BaseConfig,
+  runtime: Runtime,
+  pg: ReturnType<typeof postgresOf>,
+): ReconcileDay {
   return new ReconcileDay({
     clock: runtime.clock,
     logger: runtime.logger,
@@ -126,7 +128,12 @@ function reconcileDayOf(runtime: Runtime, pg: ReturnType<typeof postgresOf>): Re
     calendar: runtime.calendar,
     catalog: pg.catalog,
     executions: pg.executions,
-    options: { pageSize: RECONCILE_PAGE_SIZE, missingSampleSize: MISSING_SAMPLE_SIZE },
+    plannerState: pg.plannerState,
+    options: {
+      pageSize: RECONCILE_PAGE_SIZE,
+      missingSampleSize: MISSING_SAMPLE_SIZE,
+      leaseTtlMs: config.policy.leaseTtlMs,
+    },
   });
 }
 
@@ -179,7 +186,7 @@ export function composePlanner(
       policy: config.policy,
       options: { batchSize: MAINTENANCE_BATCH_SIZE },
     }),
-    reconcileDay: reconcileDayOf(runtime, pg),
+    reconcileDay: reconcileDayOf(config, runtime, pg),
     close: async () => {
       sqs.destroy();
       await pg.pool.end();
@@ -194,12 +201,9 @@ export function composeWorker(
   service = 'worker',
 ): WorkerApp {
   const runtime = runtimeOf(config, service, options);
-  // Each loop processes up to maxMessages in parallel and each needs a connection per statement.
+  // Each lane has one message in hand and needs a connection per statement.
   const pg = postgresOf(config.database.url, runtime, options, {
-    poolSize: Math.min(
-      MAX_WORKER_POOL_SIZE,
-      config.worker.concurrency * config.worker.maxMessages + 2,
-    ),
+    poolSize: Math.min(MAX_WORKER_POOL_SIZE, config.worker.concurrency + 2),
     service,
   });
   const sqs = sqsOf(config.sqs);
@@ -238,44 +242,12 @@ export function composeWorker(
       processor: processExecution,
       logger: runtime.logger,
       metrics: runtime.metrics,
-      options: { maxMessages: config.worker.maxMessages, waitMs: config.worker.waitMs },
+      options: { waitMs: config.worker.waitMs },
     }),
     close: async () => {
       sqs.destroy();
       await pg.pool.end();
     },
-  };
-}
-
-/** Ops API: database only, no SQS client. */
-export function composeOps(config: ConfigOf<'ops-api'>, options: ComposeOptions = {}): OpsApp {
-  const runtime = runtimeOf(config, OPS_API_SERVICE, options);
-  const pg = postgresOf(config.database.url, runtime, options, {
-    poolSize: DEFAULT_POOL_SIZE,
-    service: OPS_API_SERVICE,
-  });
-
-  return {
-    logger: runtime.logger,
-    clock: runtime.clock,
-    poolSize: pg.poolSize,
-    dependencies: [pg.check],
-    getExecution: new GetExecution({ executions: pg.executions }),
-    getProviderHealth: new GetProviderHealth({ clock: runtime.clock, health: pg.health }),
-    pauseProvider: new PauseProvider({
-      clock: runtime.clock,
-      logger: runtime.logger,
-      health: pg.health,
-    }),
-    resumeProvider: new ResumeProvider({ logger: runtime.logger, health: pg.health }),
-    reconcileDay: reconcileDayOf(runtime, pg),
-    summarizeDay: new SummarizeDay({
-      clock: runtime.clock,
-      calendar: runtime.calendar,
-      catalog: pg.catalog,
-      executions: pg.executions,
-    }),
-    close: () => pg.pool.end(),
   };
 }
 
@@ -295,7 +267,7 @@ export function composeReconcile(
     logger: runtime.logger,
     clock: runtime.clock,
     calendar: runtime.calendar,
-    reconcileDay: reconcileDayOf(runtime, pg),
+    reconcileDay: reconcileDayOf(config, runtime, pg),
     close: () => pg.pool.end(),
   };
 }

@@ -6,6 +6,7 @@ import type {
   BlockReason,
   CallTiming,
   HealthPolicy,
+  InterruptedCallPolicy,
   ProviderHealth,
 } from './types/provider-health.types.js';
 
@@ -26,12 +27,7 @@ export function isProviderPaused(health: ProviderHealth, now: number): boolean {
   return health.blockedUntil !== null && now < health.blockedUntil;
 }
 
-/** True while an operator's pause is in force, which only an operator may lift. */
-function isManuallyPaused(health: ProviderHealth, now: number): boolean {
-  return health.blockReason === BLOCK_REASON.MANUAL && isProviderPaused(health, now);
-}
-
-/** Extends the block, never shortens it; an active manual pause keeps its reason. */
+/** Extends the block, never shortens it. */
 function block(
   health: ProviderHealth,
   until: number,
@@ -40,26 +36,14 @@ function block(
 ): ProviderHealth {
   const current = isProviderPaused(health, now) ? (health.blockedUntil ?? 0) : 0;
 
-  if (isManuallyPaused(health, now)) {
-    return { ...health, blockedUntil: Math.max(current, until) };
-  }
-
   if (until <= current) return health;
 
   return { ...health, blockedUntil: until, blockReason: reason };
 }
 
-/** A healthy answer closes the breaker and clears automatic blocks, but not a manual pause. */
-function applyReset(health: ProviderHealth, now: number): ProviderHealth {
-  const keepBlock = isManuallyPaused(health, now);
-
-  return {
-    ...health,
-    consecutiveFailures: 0,
-    trips: 0,
-    blockedUntil: keepBlock ? health.blockedUntil : null,
-    blockReason: keepBlock ? health.blockReason : null,
-  };
+/** A healthy answer closes the breaker and clears any block. */
+function applyReset(health: ProviderHealth): ProviderHealth {
+  return { ...health, consecutiveFailures: 0, trips: 0, blockedUntil: null, blockReason: null };
 }
 
 /** Pauses the provider for the server's `retryAfterMs`, or an exponential default, both capped. */
@@ -111,12 +95,43 @@ export function applyCallEffect(
     case HEALTH_EFFECT_KIND.NONE:
       return health;
     case HEALTH_EFFECT_KIND.RESET:
-      return applyReset(health, timing.now);
+      return applyReset(health);
     case HEALTH_EFFECT_KIND.PROVIDER_PAUSE:
       return applyProviderPause(health, effect.retryAfterMs, timing.now, policy);
     case HEALTH_EFFECT_KIND.RECORD_FAILURE:
       return applyRecordFailure(health, effect.cooldown, timing, policy);
   }
+}
+
+/**
+ * The latest instant at which the call of an attempt that never reported back can still be running
+ * in the API. The lease is taken before the attempt starts, and the call leaves only while the
+ * lease has `requestTimeoutMs` left, so it left `leaseTtlMs - requestTimeoutMs` after the start at
+ * most. From there the API may work for `downstreamMaxDurationMs`.
+ */
+export function interruptedCallEnd(
+  attemptStartedAt: number,
+  policy: InterruptedCallPolicy,
+): number {
+  const latestSendAt = attemptStartedAt + policy.leaseTtlMs - policy.requestTimeoutMs;
+
+  return latestSendAt + policy.downstreamMaxDurationMs;
+}
+
+/**
+ * Rests the provider after an interrupted attempt, until its call can no longer be running. The
+ * process died or froze, so the call may be in flight with nobody waiting for it, exactly as after
+ * a timeout. It does not count as a failure: the provider may have answered well.
+ */
+export function applyInterruptedCall(
+  health: ProviderHealth,
+  attemptStartedAt: number,
+  now: number,
+  policy: InterruptedCallPolicy,
+): ProviderHealth {
+  const until = interruptedCallEnd(attemptStartedAt, policy);
+
+  return until <= now ? health : block(health, until, BLOCK_REASON.TIMEOUT_COOLDOWN, now);
 }
 
 /** One more consecutive failure; the breaker opens at the threshold, or at once after a trip. */
@@ -135,14 +150,4 @@ function recordFailure(health: ProviderHealth, now: number, policy: HealthPolicy
   );
 
   return { ...blocked, trips: health.trips + 1 };
-}
-
-/** Operator pause until `until`; it replaces any automatic block and survives healthy answers. */
-export function pauseProvider(health: ProviderHealth, until: number): ProviderHealth {
-  return { ...health, blockedUntil: until, blockReason: BLOCK_REASON.MANUAL };
-}
-
-/** Lifts any block, manual or automatic; failure counters are left as they are. */
-export function resumeProvider(health: ProviderHealth): ProviderHealth {
-  return { ...health, blockedUntil: null, blockReason: null };
 }

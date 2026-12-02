@@ -101,7 +101,7 @@ export function validateScenario(scenario: Scenario): string[] {
     ['records', scenario.records],
     ['providers', scenario.providers],
     ['workers', scenario.workers],
-    ['workerMaxMessages', scenario.workerMaxMessages],
+    ['workerLanes', scenario.workerLanes],
     ['plannerTickMs', scenario.plannerTickMs],
     ['plannerPageSize', scenario.plannerPageSize],
     ['faults.planners', faults.planners],

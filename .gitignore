@@ -6,3 +6,5 @@ coverage
 !.env.example
 *.log
 dist-tools
+CLAUDE.local.md
+.claude/settings.local.json

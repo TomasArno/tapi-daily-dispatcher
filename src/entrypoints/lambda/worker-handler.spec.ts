@@ -1,7 +1,7 @@
 import type { SQSEvent, SQSRecord } from 'aws-lambda';
 import { describe, expect, it } from 'vitest';
 import type { Delivery, Disposition } from '../../dispatch/index.js';
-import { PauseProvider, ProcessExecution } from '../../dispatch/index.js';
+import { ProcessExecution } from '../../dispatch/index.js';
 import { encodeMessage } from '../../infrastructure/sqs/index.js';
 import {
   ACME,
@@ -9,6 +9,7 @@ import {
   dispatchWorld,
   message,
   record,
+  throttleProvider,
 } from '../../../test/support/dispatch-world.js';
 import { createWorkerHandler } from './worker-handler.js';
 
@@ -41,6 +42,11 @@ const forRecord = (recordId: string, provider = ACME, receiveCount = 1): SQSReco
   );
 
 const event = (...records: SQSRecord[]): SQSEvent => ({ Records: records });
+
+/** A Lambda context with plenty of time, or with the remaining time a test scripts. */
+const invocation = (remainingMs: () => number = () => 900_000) => ({
+  getRemainingTimeInMillis: remainingMs,
+});
 
 class FakeVisibility {
   readonly holds: { receipt: string; forMs: number }[] = [];
@@ -78,15 +84,19 @@ const deps = (
   visibility = new FakeVisibility(),
 ) => {
   const world = dispatchWorld();
+  const handle = createWorkerHandler({
+    processor,
+    visibility,
+    logger: world.logger,
+    metrics: world.metrics,
+    clock: world.clock,
+    policy: world.policy,
+  });
 
   return {
     visibility,
-    handler: createWorkerHandler({
-      processor,
-      visibility,
-      logger: world.logger,
-      metrics: world.metrics,
-    }),
+    handle,
+    handler: (batch: SQSEvent) => handle(batch, invocation()),
     world,
   };
 };
@@ -161,6 +171,74 @@ describe('worker handler', () => {
     expect(JSON.stringify(world.logger.entries)).not.toContain('Jane Doe');
   });
 
+  describe('time budget', () => {
+    it('gives back the rest of a group when the invocation cannot fit another call', async () => {
+      const processor = scripted(() => ({ kind: 'ack' }));
+      const { handle, visibility, world } = deps(processor);
+      // Enough for one call when the group starts, too little once the first record is done.
+      const remaining = () => (processor.trace.includes('end:a1') ? 20_000 : 60_000);
+      const result = await handle(
+        event(forRecord('a1'), forRecord('a2'), forRecord('a3')),
+        invocation(remaining),
+      );
+
+      expect(result.batchItemFailures.map((f) => f.itemIdentifier)).toEqual(['m-a2', 'm-a3']);
+      expect(visibility.holds).toEqual([
+        { receipt: 'rh-m-a2', forMs: 0 },
+        { receipt: 'rh-m-a3', forMs: 0 },
+      ]);
+      expect(processor.trace).toEqual(['start:a1', 'end:a1']);
+      expect(world.logger.find('batch cut short, no time left for another call')?.fields).toEqual({
+        group: ACME,
+        records: 2,
+      });
+    });
+
+    it('gives back the rest of a group when the messages are about to be visible again', async () => {
+      const { handle, world } = deps({
+        execute: () => {
+          world.clock.advance(world.policy.queueVisibilityTimeoutMs - 30_000);
+
+          return Promise.resolve({ kind: 'ack' });
+        },
+      });
+      const result = await handle(event(forRecord('a1'), forRecord('a2')), invocation());
+
+      expect(result.batchItemFailures.map((f) => f.itemIdentifier)).toEqual(['m-a2']);
+    });
+
+    it('starts a record when exactly one call fits', async () => {
+      const processor = scripted(() => ({ kind: 'ack' }));
+      const { handle, world } = deps(processor);
+      const result = await handle(
+        event(forRecord('a1')),
+        invocation(() => world.policy.requestTimeoutMs + 5_000),
+      );
+
+      expect(result.batchItemFailures).toEqual([]);
+      expect(processor.trace).toContain('end:a1');
+    });
+
+    it('logs an error when the invocation starts without room for one call', async () => {
+      const processor = scripted(() => ({ kind: 'ack' }));
+      const { handle, world } = deps(processor);
+      const result = await handle(
+        event(forRecord('a1')),
+        invocation(() => 10_000),
+      );
+
+      expect(result.batchItemFailures.map((f) => f.itemIdentifier)).toEqual(['m-a1']);
+      expect(processor.trace).toEqual([]);
+      expect(
+        world.logger.find('invocation too short for one call, raise the function timeout')?.fields,
+      ).toEqual({
+        remainingMs: 10_000,
+        callBudgetMs: world.policy.requestTimeoutMs + 5_000,
+        records: 1,
+      });
+    });
+  });
+
   it('passes the receive count as deliveryCount and the handle as receipt', async () => {
     const seen: Delivery[] = [];
     const { handler } = deps({
@@ -181,13 +259,7 @@ describe('worker handler', () => {
     world.catalog.upsert(record('a1'));
     world.catalog.upsert(record('a2'));
     world.catalog.upsert(record('b1', GLOBEX));
-    const pause = new PauseProvider({
-      clock: world.clock,
-      logger: world.logger,
-      health: world.health,
-    });
-
-    await pause.execute(ACME, world.clock.now() + 60_000);
+    await throttleProvider(world.health, ACME, world.clock.now() + 60_000);
 
     const visibility = new FakeVisibility();
     const handler = createWorkerHandler({
@@ -195,8 +267,13 @@ describe('worker handler', () => {
       visibility,
       logger: world.logger,
       metrics: world.metrics,
+      clock: world.clock,
+      policy: world.policy,
     });
-    const result = await handler(event(forRecord('a1'), forRecord('a2'), forRecord('b1', GLOBEX)));
+    const result = await handler(
+      event(forRecord('a1'), forRecord('a2'), forRecord('b1', GLOBEX)),
+      invocation(),
+    );
 
     expect(result.batchItemFailures.map((f) => f.itemIdentifier)).toEqual(['m-a1', 'm-a2']);
     expect(visibility.holds.map((h) => h.receipt)).toEqual(['rh-m-a1', 'rh-m-a2']);

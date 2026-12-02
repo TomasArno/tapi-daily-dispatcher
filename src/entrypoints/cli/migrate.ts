@@ -37,6 +37,14 @@ await runCli(USAGE, async (cli) => {
       : `applied migrations: ${applied.join(', ')}`,
   );
   console.log(`source slot index: ${slotIndex}`);
+
+  // In AWS the queues belong to infrastructure code and the migrator has no SQS permissions.
+  if (config.sqs.endpoint === undefined) {
+    console.log('queues are managed by infrastructure code; skipped');
+
+    return;
+  }
+
   const queues = await ensureQueues(sqs, {
     queueName: config.sqs.queueName,
     visibilityTimeoutSeconds: Math.ceil(config.policy.queueVisibilityTimeoutMs / 1_000),

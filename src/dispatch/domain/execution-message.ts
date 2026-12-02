@@ -33,8 +33,8 @@ export function queuedMessageOf(message: ExecutionMessage, scheduledFor?: number
 /**
  * Log fields every line about one delivery carries, so the worker, the Lambda handler and the
  * inbox all log the same names. `correlationId` repeats the execution id because that is what the
- * internal API receives as `X-Correlation-Id`: one log query finds both sides of a call, and the
- * ops API logs the same field name. `deliveryCount` shows a redelivery at a glance.
+ * internal API receives as `X-Correlation-Id`: one log query finds both sides of a call.
+ * `deliveryCount` shows a redelivery at a glance.
  */
 export function deliveryLogFields(message: ExecutionMessage, deliveryCount: number): LogFields {
   const executionId = executionIdOf(message.recordId, message.businessDate);

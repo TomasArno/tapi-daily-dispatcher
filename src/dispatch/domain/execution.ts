@@ -3,6 +3,7 @@ import { executionIdOf } from '../../shared/kernel/index.js';
 import {
   AttemptOutOfOrderError,
   ExecutionAlreadyTerminalError,
+  InvalidExecutionSnapshotError,
   InvalidExecutionTransitionError,
 } from './execution-errors.js';
 import type {
@@ -16,8 +17,10 @@ import { isTerminalStatus } from './execution-status.js';
 import { VERDICT } from './constants/outcome-class.constants.js';
 import { EXECUTION_COMMAND } from './constants/execution.constants.js';
 import type { ExecutionStatus } from './types/execution-status.types.js';
+import { snapshotProblem } from './utils/execution-snapshot.utils.js';
 import type {
   AttemptCompletion,
+  ExecutionCommand,
   Identity,
   RetrySchedule,
   StartAttempt,
@@ -67,8 +70,23 @@ export class Execution {
     });
   }
 
-  /** Rebuilds the aggregate from its persisted shape, copying attempts so the snapshot is untouched. */
+  /**
+   * Rebuilds the aggregate from its persisted shape, copying attempts so the snapshot is untouched.
+   *
+   * @throws InvalidExecutionSnapshotError when the fields contradict the status, as in a
+   * `succeeded` row without a result or an `in_progress` one with a retry time.
+   */
   static fromSnapshot(snapshot: ExecutionSnapshot): Execution {
+    const problem = snapshotProblem(snapshot);
+
+    if (problem !== null) {
+      throw new InvalidExecutionSnapshotError(
+        executionIdOf(snapshot.recordId, snapshot.businessDate),
+        snapshot.status,
+        problem,
+      );
+    }
+
     return new Execution({ ...snapshot, attempts: snapshot.attempts.map((a) => ({ ...a })) });
   }
 
@@ -336,14 +354,14 @@ export class Execution {
   }
 
   /** Guards commands that need the execution not to have ended yet. */
-  private requireOpen(command: string): void {
+  private requireOpen(command: ExecutionCommand): void {
     if (this.isTerminal) {
       throw new ExecutionAlreadyTerminalError(this.id, this.state.status, command);
     }
   }
 
   /** Guards commands that are valid only from one specific state. */
-  private require(status: ExecutionStatus, command: string): void {
+  private require(status: ExecutionStatus, command: ExecutionCommand): void {
     this.requireOpen(command);
 
     if (this.state.status !== status) {

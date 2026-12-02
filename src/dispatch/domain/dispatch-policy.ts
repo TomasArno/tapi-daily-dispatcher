@@ -32,6 +32,11 @@ function orderingProblems(policy: DispatchPolicy): string[] {
       policy.leaseTtlMs < policy.requestTimeoutMs + LEASE_SAFETY_MARGIN_MS,
       DISPATCH_POLICY_PROBLEM.LEASE_TOO_SHORT,
     ],
+    // With both equal the cooldown after a timeout would end the moment the timeout is noticed.
+    [
+      policy.downstreamMaxDurationMs <= policy.requestTimeoutMs,
+      DISPATCH_POLICY_PROBLEM.DOWNSTREAM_NOT_ABOVE_TIMEOUT,
+    ],
     [
       policy.queueVisibilityTimeoutMs < policy.leaseTtlMs,
       DISPATCH_POLICY_PROBLEM.VISIBILITY_BELOW_LEASE,

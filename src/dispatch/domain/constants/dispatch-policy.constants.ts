@@ -6,7 +6,7 @@ export const LEASE_SAFETY_MARGIN_MS = 5_000;
 /** The values the system runs with unless configuration overrides them. */
 export const DEFAULT_DISPATCH_POLICY: DispatchPolicy = Object.freeze({
   requestTimeoutMs: 30_000,
-  downstreamMaxDurationMs: 30_000,
+  downstreamMaxDurationMs: 60_000,
   leaseTtlMs: 45_000,
   queueVisibilityTimeoutMs: 180_000,
   maxAttempts: 5,
@@ -44,6 +44,7 @@ export const DISPATCH_POLICY_PROBLEM = {
   NEGATIVE: (name: string): string => `${name} must not be negative`,
   NOT_POSITIVE: (name: string): string => `${name} must be positive`,
   LEASE_TOO_SHORT: `leaseTtlMs must be ≥ requestTimeoutMs + ${LEASE_SAFETY_MARGIN_MS}`,
+  DOWNSTREAM_NOT_ABOVE_TIMEOUT: 'downstreamMaxDurationMs must be > requestTimeoutMs',
   VISIBILITY_BELOW_LEASE: 'queueVisibilityTimeoutMs must be ≥ leaseTtlMs',
   STUCK_BELOW_LEASE: 'stuckAfterMs must be ≥ leaseTtlMs',
   RETRY_DELAY_INVERTED: 'retryMinDelayMs must be ≤ retryMaxDelayMs',

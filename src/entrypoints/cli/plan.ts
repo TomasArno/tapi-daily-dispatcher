@@ -2,9 +2,13 @@ import { loadConfigOrExit } from '../composition/bootstrap.js';
 import { cliComposeOptions } from './cli-options.js';
 import { checkLocalOnly } from './database-guard.js';
 import { composePlanner } from '../composition/compose.js';
-import { PLAN_STOP_REASON } from '../../planning/index.js';
 import { parseCliArgs, runCli } from './run-cli.js';
-import { CLI_SERVICE, THROUGH_END_OF_DAY_FLAG, USAGE } from './constants/plan.constants.js';
+import {
+  CLI_SERVICE,
+  THROUGH_END_OF_DAY_FLAG,
+  UNFINISHED_PASS,
+  USAGE,
+} from './constants/plan.constants.js';
 
 await runCli(USAGE, async (cli) => {
   const { values } = parseCliArgs({
@@ -32,13 +36,18 @@ await runCli(USAGE, async (cli) => {
 
   cli.onClose(() => app.close());
 
-  // A full day can exceed one run's time budget; keep going until the planner has caught up.
+  const unfinished = values['through-end-of-day']
+    ? UNFINISHED_PASS.WHOLE_DAY
+    : UNFINISHED_PASS.ONE_PASS;
+
+  // A full day can exceed one run's time budget, and a running planner process can advance the
+  // mark first. Either way the next pass picks up from the stored mark.
   for (;;) {
     const run = await app.planDueSlots.execute({ throughEndOfDay: values['through-end-of-day'] });
 
     console.log(
       `planned ${run.date}: slots ${run.fromSlot}..${run.lastPlannedSlot}, ${run.enqueued} messages (${run.stoppedBy})`,
     );
-    if (run.stoppedBy !== PLAN_STOP_REASON.TIME_BUDGET) break;
+    if (!unfinished.has(run.stoppedBy)) break;
   }
 });

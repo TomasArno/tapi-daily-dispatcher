@@ -1,9 +1,8 @@
 export { loadConfigOrExit } from './bootstrap.js';
-export { composeOps, composePlanner, composeReconcile, composeWorker } from './compose.js';
+export { composePlanner, composeReconcile, composeWorker } from './compose.js';
 export type {
   Closeable,
   ComposeOptions,
-  OpsApp,
   PlannerApp,
   ReconcileApp,
   StartupInfo,

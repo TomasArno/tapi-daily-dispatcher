@@ -54,7 +54,7 @@ const skewArb: fc.Arbitrary<Skew> = fc.oneof(
     .map((exponent): Skew => ({ kind: 'zipf', exponent })),
 );
 
-/** Valid policies only: timeout + 5 s ≤ lease ≤ visibility, stuckAfter ≥ lease. */
+/** Valid policies only: timeout + 5 s ≤ lease ≤ visibility, timeout < downstream, stuckAfter ≥ lease. */
 const policyArb: fc.Arbitrary<Partial<DispatchPolicy>> = fc
   .record({
     requestTimeoutMs: fc.constantFrom(10_000, 30_000),
@@ -71,7 +71,7 @@ const policyArb: fc.Arbitrary<Partial<DispatchPolicy>> = fc
     return {
       ...rest,
       requestTimeoutMs,
-      downstreamMaxDurationMs: requestTimeoutMs,
+      downstreamMaxDurationMs: 2 * requestTimeoutMs,
       leaseTtlMs,
       queueVisibilityTimeoutMs: leaseTtlMs + visibilityExtra,
     };
@@ -152,7 +152,7 @@ const scenarioArb: fc.Arbitrary<Scenario> = fc
     providers: fc.integer({ min: 1, max: 4 }),
     skew: skewArb,
     workers: fc.integer({ min: 1, max: 4 }),
-    workerMaxMessages: fc.integer({ min: 1, max: 5 }),
+    workerLanes: fc.integer({ min: 1, max: 5 }),
     plannerTickMs: fc.constantFrom(15_000, 30_000, 60_000),
     mix: mixArb,
     policy: policyArb,

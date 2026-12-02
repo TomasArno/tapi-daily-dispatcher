@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# One image for every process (planner, worker, ops-api, CLIs) and for the mock internal API:
+# One image for every process (planner, worker, CLIs) and for the mock internal API:
 # the compose file picks the command. A single image means a single build and a single set of
 # production dependencies to audit (R36).
 #
@@ -43,7 +43,7 @@ COPY --chown=node:node package.json ./
 # Never root (R36).
 USER node
 # Build metadata, declared last so a new version or commit does not invalidate the layers above.
-# The app reads APP_VERSION and GIT_SHA to report its version in logs and in /health/live.
+# The app reads APP_VERSION and GIT_SHA to report its version in logs.
 ARG APP_VERSION=dev
 ARG GIT_SHA=unknown
 ENV APP_VERSION=$APP_VERSION GIT_SHA=$GIT_SHA

@@ -42,7 +42,7 @@ export function checkInvariants(
     checkI2(saves),
     checkI3(calls, saves, policy.maxAttempts),
     checkI4(calls, calendar),
-    checkI5(dates, reconciles, saves, latest),
+    checkI5(dates, reconciles, saves, latest, policy.leaseTtlMs),
     i6,
   ];
 }

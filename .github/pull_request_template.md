@@ -4,7 +4,7 @@
 
 ## Why
 
-<!-- The problem or requirement. Link the spec section, ADR or rule (I1–I6, R1–R57) it touches. -->
+<!-- The problem or requirement. Link the spec section, ADR or rule (I1–I6, R1–R58) it touches. -->
 
 ## How to verify
 

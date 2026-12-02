@@ -1,6 +1,6 @@
 # Local stack.
 #   pnpm stack:up   starts only the backing services (postgres, elasticmq) for tests and dev.
-#   pnpm demo       builds and starts the whole system: mock API, migrate, planner, 2 workers, ops-api.
+#   pnpm demo       builds and starts the whole system: mock API, migrate, planner, 2 workers.
 # Host ports are overridable (POSTGRES_PORT, ELASTICMQ_PORT, ...) because a native Postgres may
 # already own 5432. They are published on 127.0.0.1 only: demo credentials never face the network.
 # Containers always talk to each other by service name and container port.
@@ -38,11 +38,10 @@ x-env: &env
   REQUEUE_GRACE_MS: '20000'
   STUCK_AFTER_MS: '60000'
   PLANNER_TICK_MS: '2000'
-  WORKER_CONCURRENCY: '3'
+  WORKER_CONCURRENCY: '8'
   WORKER_WAIT_MS: '2000'
-  OPS_API_KEY: ${OPS_API_KEY:-demo-ops-key-0123456789}
   # The image is built with NODE_ENV=production; this marks the demo as local, which lifts the
-  # production guards (no TLS to Postgres, ElasticMQ endpoint, demo key).
+  # production guards (no TLS to Postgres, ElasticMQ endpoint, plain HTTP to the mock API).
   DEPLOYMENT_ENV: local
   LOG_LEVEL: ${LOG_LEVEL:-info}
 
@@ -97,15 +96,14 @@ services:
       elasticmq: { condition: service_healthy }
 
   # Health checks: the planner and the workers have no HTTP port, so each loop writes a heartbeat
-  # file and the check reads its age (the file carries its own limit). The ops API answers
-  # /health/live. Compose only reports the state; on ECS the same command in the task definition
-  # replaces a hung task. start_period covers the start-up wait for dependencies (up to 30 s).
+  # file and the check reads its age (the file carries its own limit). Compose only reports the
+  # state; on ECS the same command in the task definition replaces a hung task. start_period covers
+  # the start-up wait for dependencies (up to 30 s).
   #
   # Grace periods exceed each process's own shutdown budget, which it logs at start-up as
   # shutdownBudgetMs (Docker's default is 10 s, after which it kills mid-attempt):
   #   planner  PLANNER_MAX_RUN_MS + 15 s = 50 + 15 = 65 s
   #   worker   REQUEST_TIMEOUT_MS + WORKER_WAIT_MS + 15 s = 3 + 2 + 15 = 20 s
-  #   ops-api  15 s
   planner:
     <<: *app
     command: ['node', 'dist/entrypoints/planner/main.js']
@@ -138,24 +136,6 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
       mock-api: { condition: service_healthy }
-
-  ops-api:
-    <<: *app
-    command: ['node', 'dist/entrypoints/ops-api/main.js']
-    environment: *env
-    ports:
-      - '127.0.0.1:${OPS_API_HOST_PORT:-8080}:8080'
-    stop_grace_period: 20s
-    # Liveness, not readiness: a database outage must not mark (on ECS: restart) the API. Readiness
-    # (/health/ready) is for the load balancer, which only takes the task out of rotation.
-    healthcheck:
-      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:8080/health/live || exit 1']
-      interval: 10s
-      timeout: 3s
-      start_period: 60s
-      retries: 3
-    depends_on:
-      migrate: { condition: service_completed_successfully }
 
   # `docker compose --profile seed run --rm seed [--records N --providers N --skew zipf:1.2 ...]`
   seed:

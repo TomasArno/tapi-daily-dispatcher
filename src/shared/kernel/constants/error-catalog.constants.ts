@@ -22,6 +22,11 @@ export const ERROR_CATALOG = {
     message: (d: { executionId: string; expected: number; received: number }) =>
       `Execution ${d.executionId}: expected attempt ${d.expected}, received ${d.received}`,
   },
+  [ERROR_CODE.INVALID_EXECUTION_SNAPSHOT]: {
+    category: ERROR_CATEGORY.INVARIANT,
+    message: (d: { executionId: string; status: string; problem: string }) =>
+      `Execution ${d.executionId} cannot be ${d.status}: ${d.problem}`,
+  },
   [ERROR_CODE.UNEXPECTED_VALUE]: {
     category: ERROR_CATEGORY.INVARIANT,
     message: (d: { value: string }) => `Unexpected value: ${d.value}`,

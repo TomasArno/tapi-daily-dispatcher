@@ -7,7 +7,6 @@ export {
   jsonHeaders,
 } from './utils/http-headers.utils.js';
 export {
-  BEARER_SCHEME,
   HTTP_HEADER,
   HTTP_METHOD,
   HTTP_PROTOCOLS,

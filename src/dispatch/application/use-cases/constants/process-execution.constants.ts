@@ -20,6 +20,8 @@ export const MESSAGE_OUTCOME = {
   EXPIRED: 'expired',
   CANCELLED: 'cancelled',
   ATTEMPTED: 'attempted',
+  /** The attempt was open and its lease no longer covered a whole call, so nothing was sent. */
+  LEASE_EXPIRING: 'lease_expiring',
   REROUTED: 'rerouted',
   LIVE_LEASE: 'live_lease',
   PROVIDER_PAUSED: 'provider_paused',

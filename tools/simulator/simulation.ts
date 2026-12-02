@@ -340,17 +340,20 @@ export async function simulate(scenario: Scenario): Promise<SimulationResult> {
       processor,
       logger,
       metrics,
-      options: { maxMessages: scenario.workerMaxMessages, waitMs: 0 },
+      options: { waitMs: 0 },
     });
 
-    scheduler.spawn(worker.id, async () => {
-      while (!worker.hasCrashed() && scheduler.now() < endAt) {
-        const generation = bell.generation;
-        const received = await drain.runOnce();
+    // A worker runs `workerLanes` lanes, each with one message in hand at a time.
+    for (let lane = 0; lane < scenario.workerLanes; lane++) {
+      scheduler.spawn(`${worker.id}/${lane}`, async () => {
+        while (!worker.hasCrashed() && scheduler.now() < endAt) {
+          const generation = bell.generation;
+          const received = await drain.runOnce();
 
-        if (received === 0) await bell.wait(IDLE_WAIT_MS, generation);
-      }
-    });
+          if (received === 0) await bell.wait(IDLE_WAIT_MS, generation);
+        }
+      });
+    }
   };
 
   for (let slot = 0; slot < scenario.workers; slot++) startWorker(slot);
@@ -485,7 +488,12 @@ export async function simulate(scenario: Scenario): Promise<SimulationResult> {
     calendar: systemCalendar,
     catalog,
     executions: reconcileStore,
-    options: { pageSize: 500, missingSampleSize: scenario.records },
+    plannerState,
+    options: {
+      pageSize: 500,
+      missingSampleSize: scenario.records,
+      leaseTtlMs: policy.leaseTtlMs,
+    },
   });
 
   for (const date of dates) {

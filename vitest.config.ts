@@ -40,6 +40,12 @@ export default defineConfig({
       reporter: ['text', 'lcov'],
       include: ['src/**/*.ts'],
       exclude: ['**/*.spec.ts', 'src/entrypoints/**/main.ts', '**/index.ts'],
+      // Only the layers the unit project is meant to cover have a floor. The Postgres and SQS
+      // adapters are exercised by the integration project, which this report does not see.
+      thresholds: {
+        'src/*/domain/**': { statements: 90, branches: 85, functions: 85, lines: 90 },
+        'src/*/application/**': { statements: 90, branches: 78, functions: 90, lines: 90 },
+      },
     },
   },
 });

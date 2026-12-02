@@ -15,15 +15,11 @@ describe('loadConfig', () => {
     expect(result.ok && result.value.policy).toEqual(DEFAULT_DISPATCH_POLICY);
   });
 
-  it('needs only the database for the ops API and leaves the API key optional', () => {
-    const result = loadConfig('ops-api', DB);
+  it('needs only the database for the reconcile CLI', () => {
+    const result = loadConfig('reconcile', DB);
 
     expect(result.ok).toBe(true);
-
-    if (result.ok) {
-      expect(result.value.ops).toEqual({ port: 8080 });
-      expect('sqs' in result.value).toBe(false);
-    }
+    if (result.ok) expect('sqs' in result.value).toBe(false);
   });
 
   it('requires SQS settings and the API URL for the worker', () => {
@@ -50,18 +46,29 @@ describe('loadConfig', () => {
       WORKER_CONCURRENCY: '7',
     });
 
-    expect(worker.ok && worker.value.worker).toEqual({
-      concurrency: 7,
-      maxMessages: 10,
-      waitMs: 10_000,
-    });
+    expect(worker.ok && worker.value.worker).toEqual({ concurrency: 7, waitMs: 10_000 });
     expect(worker.ok && worker.value.sqs.queueName).toBe('dispatch.fifo');
   });
 
-  it('treats empty strings as unset', () => {
-    const result = loadConfig('ops-api', { ...DB, OPS_API_KEY: '', OPS_API_PORT: '' });
+  it('runs 16 worker lanes by default and refuses more than 40', () => {
+    const env = { ...DB, ...SQS, INTERNAL_API_BASE_URL: 'http://mock:4000' };
+    const worker = loadConfig('worker', env);
+    const tooMany = loadConfig('worker', { ...env, WORKER_CONCURRENCY: '41' });
 
-    expect(result.ok && result.value.ops).toEqual({ port: 8080 });
+    expect(worker.ok && worker.value.worker.concurrency).toBe(16);
+    expect(!tooMany.ok && tooMany.error).toEqual([expect.stringMatching(/^WORKER_CONCURRENCY: /)]);
+  });
+
+  it('treats empty strings as unset', () => {
+    const result = loadConfig('worker', {
+      ...DB,
+      ...SQS,
+      INTERNAL_API_BASE_URL: 'http://mock:4000',
+      WORKER_CONCURRENCY: '',
+      WORKER_WAIT_MS: '',
+    });
+
+    expect(result.ok && result.value.worker).toEqual({ concurrency: 16, waitMs: 10_000 });
   });
 
   it('lists every invalid variable at once', () => {
@@ -101,8 +108,7 @@ describe('loadConfig', () => {
     if (!result.ok) expect(result.error.join('\n')).toContain('QUEUE_VISIBILITY_TIMEOUT_MS');
   });
 
-  it('rejects a short API key and a malformed queue URL', () => {
-    expect(loadConfig('ops-api', { ...DB, OPS_API_KEY: 'short' }).ok).toBe(false);
+  it('rejects a malformed queue URL', () => {
     expect(loadConfig('planner', { ...DB, SQS_REGION: 'x', SQS_QUEUE_URL: 'not a url' }).ok).toBe(
       false,
     );
@@ -152,7 +158,6 @@ describe('loadConfig', () => {
       SQS_REGION: 'us-east-1',
       SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/000000000000/dispatch.fifo',
     };
-    const DEMO_KEY = 'demo-ops-key-0123456789';
     const NO_TLS_URLS = [
       'postgres://u:p@h:5432/d',
       'postgres://u:p@h:5432/d?sslmode=disable',
@@ -172,11 +177,10 @@ describe('loadConfig', () => {
         DATABASE_URL: 'postgres://u:p@postgres:5432/d',
         ...AWS_SQS,
         SQS_ENDPOINT: 'http://elasticmq:9324',
-        OPS_API_KEY: DEMO_KEY,
       };
 
       expect(loadConfig('planner', { ...env, ...PROD, DEPLOYMENT_ENV: 'local' }).ok).toBe(true);
-      expect(loadConfig('ops-api', { ...env, ...PROD, DEPLOYMENT_ENV: 'local' }).ok).toBe(true);
+      expect(loadConfig('reconcile', { ...env, ...PROD, DEPLOYMENT_ENV: 'local' }).ok).toBe(true);
       expect(loadConfig('planner', { ...env, ...PROD, DEPLOYMENT_ENV: 'aws' }).ok).toBe(false);
     });
 
@@ -186,15 +190,6 @@ describe('loadConfig', () => {
 
       expect(!result.ok && result.error).toEqual([expect.stringMatching(/^DATABASE_URL: /)]);
       expect(loadConfig('reconcile', env).ok).toBe(true);
-    });
-
-    it('rejects a known demo OPS_API_KEY in production without echoing it', () => {
-      const env = { ...TLS_DB, OPS_API_KEY: DEMO_KEY };
-      const result = loadConfig('ops-api', { ...env, ...PROD });
-
-      expect(!result.ok && result.error).toEqual([expect.stringMatching(/^OPS_API_KEY: /)]);
-      expect(JSON.stringify(!result.ok && result.error)).not.toContain(DEMO_KEY);
-      expect(loadConfig('ops-api', env).ok).toBe(true);
     });
 
     it.each(NO_TLS_URLS)(
@@ -214,6 +209,37 @@ describe('loadConfig', () => {
       expect(loadConfig('reconcile', { DATABASE_URL: url, ...PROD }).ok).toBe(true);
     });
 
+    it('rejects uselibpqcompat=true in production, which skips the certificate check', () => {
+      const url = 'postgres://u:p@h:5432/d?sslmode=require&uselibpqcompat=true';
+      const result = loadConfig('reconcile', { DATABASE_URL: url, ...PROD });
+
+      expect(!result.ok && result.error).toEqual([
+        expect.stringMatching(/^DATABASE_URL: must not set uselibpqcompat=true/),
+      ]);
+      expect(JSON.stringify(!result.ok && result.error)).not.toContain('u:p');
+      expect(loadConfig('reconcile', { DATABASE_URL: url }).ok).toBe(true);
+      expect(
+        loadConfig('reconcile', { DATABASE_URL: url.replace('true', 'false'), ...PROD }).ok,
+      ).toBe(true);
+    });
+
+    it('rejects an internal API over plain HTTP in production', () => {
+      const env = { ...TLS_DB, ...AWS_SQS, INTERNAL_API_BASE_URL: 'http://internal.example.com' };
+      const result = loadConfig('worker', { ...env, ...PROD });
+
+      expect(!result.ok && result.error).toEqual([
+        'INTERNAL_API_BASE_URL: must be https in production',
+      ]);
+      expect(loadConfig('lambda-worker', env).ok).toBe(false);
+      expect(loadConfig('worker', env).ok).toBe(true);
+    });
+
+    it('reports a missing internal API URL once', () => {
+      const result = loadConfig('worker', { ...TLS_DB, ...AWS_SQS, ...PROD });
+
+      expect(!result.ok && result.error).toEqual(['INTERNAL_API_BASE_URL: required']);
+    });
+
     it('loads a fully valid production configuration', () => {
       const worker = loadConfig('worker', {
         ...PROD,
@@ -223,13 +249,7 @@ describe('loadConfig', () => {
       });
 
       expect(worker.ok).toBe(true);
-      const ops = loadConfig('ops-api', {
-        ...PROD,
-        ...TLS_DB,
-        OPS_API_KEY: 'a-real-secret-key-123',
-      });
-
-      expect(ops.ok).toBe(true);
+      expect(loadConfig('reconcile', { ...PROD, ...TLS_DB }).ok).toBe(true);
     });
   });
 

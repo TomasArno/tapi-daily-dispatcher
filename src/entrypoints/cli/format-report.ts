@@ -24,13 +24,16 @@ export function formatDayReport(report: DayReport): string {
     report.completionRate === null ? 'n/a' : `${(report.completionRate * 100).toFixed(2)}%`;
   const summary = [
     `Reconciliation of ${report.date}${report.dayClosed ? '' : ' (day still open: nothing expired)'}`,
-    `  records ${report.totalRecords}   executions ${report.totalExecutions}   missing ${report.missing.count}   completion ${percent}`,
+    `  records ${report.totalRecords}   executions ${report.totalExecutions}   missing ${report.missing.count}   unprocessed ${report.unprocessed.count}   completion ${percent}`,
     `  expired by this run ${report.expiredNow}`,
     ...(report.invalidRecords > 0
       ? [`  invalid rows ${report.invalidRecords} (never planned)`]
       : []),
     ...(report.missing.count > 0
-      ? [`  missing sample: ${report.missing.sampleIds.join(', ')}`]
+      ? [`  missing sample (never planned): ${report.missing.sampleIds.join(', ')}`]
+      : []),
+    ...(report.unprocessed.count > 0
+      ? [`  unprocessed sample (planned, no execution): ${report.unprocessed.sampleIds.join(', ')}`]
       : []),
   ];
   const providers = report.byProvider.map((p) => [
@@ -38,17 +41,22 @@ export function formatDayReport(report: DayReport): string {
     String(p.records),
     ...EXECUTION_STATUSES.map((status) => String(p.byStatus[status])),
     String(p.missing),
+    String(p.unprocessed),
   ]);
   const totals = [
     'TOTAL',
     String(report.totalRecords),
     ...EXECUTION_STATUSES.map((status) => String(report.byStatus[status])),
     String(report.missing.count),
+    String(report.unprocessed.count),
   ];
 
   return [
     ...summary,
     '',
-    table(['provider', 'records', ...EXECUTION_STATUSES, 'missing'], [...providers, totals]),
+    table(
+      ['provider', 'records', ...EXECUTION_STATUSES, 'missing', 'unprocessed'],
+      [...providers, totals],
+    ),
   ].join('\n');
 }

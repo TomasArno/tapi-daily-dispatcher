@@ -1,6 +1,7 @@
 import type { ErrorCode, ExecutionId } from '../../shared/kernel/index.js';
 import { AppError, ERROR_CODE } from '../../shared/kernel/index.js';
 import type { ExecutionStatus } from './types/execution-status.types.js';
+import type { ExecutionCommand } from './types/execution.types.js';
 
 /**
  * Raised when a command reaches the aggregate in a state that forbids it. Use cases check the
@@ -17,7 +18,7 @@ export class ExecutionAlreadyTerminalError extends ExecutionDomainError<
   constructor(
     readonly executionId: ExecutionId,
     readonly status: ExecutionStatus,
-    readonly command: string,
+    readonly command: ExecutionCommand,
   ) {
     super(ERROR_CODE.EXECUTION_ALREADY_TERMINAL, { executionId, status, command });
   }
@@ -32,7 +33,7 @@ export class InvalidExecutionTransitionError extends ExecutionDomainError<
   constructor(
     readonly executionId: ExecutionId,
     readonly status: ExecutionStatus,
-    readonly command: string,
+    readonly command: ExecutionCommand,
   ) {
     super(ERROR_CODE.INVALID_EXECUTION_TRANSITION, { executionId, status, command });
   }
@@ -50,5 +51,20 @@ export class AttemptOutOfOrderError extends ExecutionDomainError<
     readonly received: number,
   ) {
     super(ERROR_CODE.ATTEMPT_OUT_OF_ORDER, { executionId, expected, received });
+  }
+}
+
+/** A stored execution contradicts its own status, so it cannot be rebuilt as an aggregate. */
+export class InvalidExecutionSnapshotError extends ExecutionDomainError<
+  typeof ERROR_CODE.INVALID_EXECUTION_SNAPSHOT
+> {
+  override readonly name = 'InvalidExecutionSnapshotError';
+
+  constructor(
+    readonly executionId: ExecutionId,
+    readonly status: ExecutionStatus,
+    readonly problem: string,
+  ) {
+    super(ERROR_CODE.INVALID_EXECUTION_SNAPSHOT, { executionId, status, problem });
   }
 }

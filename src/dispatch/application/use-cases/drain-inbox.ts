@@ -1,19 +1,26 @@
 import { METRIC, describeError } from '../../../shared/kernel/index.js';
 import { deliveryLogFields } from '../../domain/execution-message.js';
 import { DISPOSITION_KIND } from '../constants/port-results.constants.js';
+import { MESSAGES_PER_RECEIVE } from './constants/drain-inbox.constants.js';
 import type { Delivery } from '../ports/execution-inbox.js';
 import type { DrainInboxDeps } from './types/drain-inbox.types.js';
 
-/** Spec §7.3: one receive, every delivery processed in parallel, disposition applied. */
+/**
+ * Spec §7.3: one step of a worker lane. It receives one message, processes it and applies its
+ * disposition. A worker runs several lanes and each goes at its own pace, so a slow call keeps
+ * only its own lane busy.
+ */
 export class DrainInbox {
   constructor(private readonly deps: DrainInboxDeps) {}
 
-  /** Receives one batch, processes it and returns how many deliveries it contained. */
+  /** Takes the next message, if there is one, and settles it. Returns how many it handled. */
   async runOnce(): Promise<number> {
-    const { maxMessages, waitMs } = this.deps.options;
-    const deliveries = await this.deps.inbox.receive(maxMessages, waitMs);
+    const deliveries = await this.deps.inbox.receive(
+      MESSAGES_PER_RECEIVE,
+      this.deps.options.waitMs,
+    );
 
-    await Promise.all(deliveries.map((delivery) => this.handle(delivery)));
+    for (const delivery of deliveries) await this.handle(delivery);
 
     return deliveries.length;
   }

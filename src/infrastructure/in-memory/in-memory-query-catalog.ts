@@ -78,9 +78,11 @@ export class InMemoryQueryCatalog implements QueryCatalog {
     const parsed = window.flatMap((id) => {
       const row = this.rows.get(id);
 
-      return row === undefined
-        ? []
-        : [{ row, ref: recordRefOf({ ...row, hasBody: row.body !== null }) }];
+      if (row === undefined) return [];
+
+      const bodyBytes = row.body === null ? undefined : Buffer.byteLength(row.body);
+
+      return [{ row, ref: recordRefOf({ ...row, hasBody: row.body !== null, bodyBytes }) }];
     });
     const invalid = parsed.filter(({ ref }) => !ref.ok);
 

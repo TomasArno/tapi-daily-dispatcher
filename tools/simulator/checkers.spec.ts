@@ -23,6 +23,7 @@ const DEADLINE = calendar.deadlineOf(DATE);
 const P = toProviderId('prov-00');
 const Q = toProviderId('prov-01');
 const idOf = (record: string): ExecutionId => executionIdOf(toRecordId(record), DATE);
+const LEASE_TTL_MS = 45_000;
 
 let seq = 0;
 
@@ -239,10 +240,12 @@ function reconcile(
   catalog: string[],
   statuses: [string, ExecutionStatus][],
   missing: string[],
+  unprocessed: string[] = [],
 ): ReconcileObservation {
   const report = {
     date: DATE,
     missing: { count: missing.length, sampleIds: missing.map(toRecordId) },
+    unprocessed: { count: unprocessed.length, sampleIds: unprocessed.map(toRecordId) },
   } as unknown as DayReport;
 
   return {
@@ -260,27 +263,55 @@ describe('I5 checker', () => {
   it('passes when every record is terminal or reported missing', () => {
     const observation = reconcile(['a', 'b'], [['a', 'succeeded']], ['b']);
 
-    expect(checkI5([DATE], [observation], [], new Map()).status).toBe('pass');
+    expect(checkI5([DATE], [observation], [], new Map(), LEASE_TTL_MS).status).toBe('pass');
+  });
+
+  it('passes when a record without execution is reported unprocessed', () => {
+    const observation = reconcile(['a', 'b', 'c'], [['a', 'succeeded']], ['b'], ['c']);
+
+    expect(checkI5([DATE], [observation], [], new Map(), LEASE_TTL_MS).status).toBe('pass');
   });
 
   it('fails for a record without execution that the report does not mention', () => {
     const observation = reconcile(['a', 'b'], [['a', 'succeeded']], []);
-    const result = checkI5([DATE], [observation], [], new Map());
+    const result = checkI5([DATE], [observation], [], new Map(), LEASE_TTL_MS);
 
     expect(result.samples.join('\n')).toContain('b has no execution and is not reported');
-    expect(result.samples.join('\n')).toContain('report says 0 missing, the observer counts 1');
+    expect(result.samples.join('\n')).toContain(
+      'report says 0 without execution, the observer counts 1',
+    );
   });
 
   it('fails for an execution left open after reconciliation', () => {
     const observation = reconcile(['a'], [['a', 'retry_scheduled']], []);
 
-    expect(checkI5([DATE], [observation], [], new Map()).samples[0]).toContain(
+    expect(checkI5([DATE], [observation], [], new Map(), LEASE_TTL_MS).samples[0]).toContain(
       'left retry_scheduled',
     );
   });
 
+  it('accepts an attempt left open because it started less than a lease ago', () => {
+    const startedAt = DEADLINE - 10_000;
+    const save: SaveEvent = {
+      at: startedAt,
+      id: idOf('a'),
+      previous: null,
+      readVersion: 0,
+      next: snapshot('a', 'in_progress', 1, [attempt(1, startedAt, null)]),
+    };
+    const early = { ...reconcile(['a'], [['a', 'in_progress']], []), at: DEADLINE + 1 };
+    const late = { ...early, at: startedAt + LEASE_TTL_MS };
+
+    expect(checkI5([DATE], [early], [save], new Map(), LEASE_TTL_MS).status).toBe('pass');
+    expect(checkI5([DATE], [late], [save], new Map(), LEASE_TTL_MS).samples[0]).toContain(
+      'left in_progress',
+    );
+  });
+
   it('fails when a date was never reconciled', () => {
-    expect(checkI5([DATE], [], [], new Map()).samples[0]).toContain('never completed');
+    expect(checkI5([DATE], [], [], new Map(), LEASE_TTL_MS).samples[0]).toContain(
+      'never completed',
+    );
   });
 });
 

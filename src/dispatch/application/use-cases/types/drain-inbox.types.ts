@@ -7,11 +7,11 @@ export interface DeliveryProcessor {
   execute(delivery: Delivery): Promise<Disposition>;
 }
 
-/** What `DrainInbox` needs: the queue, the processor, observability and the receive limits. */
+/** What `DrainInbox` needs: the queue, the processor, observability and the long-poll wait. */
 export interface DrainInboxDeps {
   readonly inbox: ExecutionInbox;
   readonly processor: DeliveryProcessor;
   readonly logger: Logger;
   readonly metrics: Metrics;
-  readonly options: { readonly maxMessages: number; readonly waitMs: number };
+  readonly options: { readonly waitMs: number };
 }

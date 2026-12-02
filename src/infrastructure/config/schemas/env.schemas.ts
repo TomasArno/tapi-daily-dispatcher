@@ -3,6 +3,8 @@ import { DEFAULT_DISPATCH_POLICY } from '../../../dispatch/index.js';
 import { PINO_LOG_LEVEL } from '../../observability/index.js';
 import {
   BUILD_DEFAULT,
+  DEFAULT_WORKER_CONCURRENCY,
+  MAX_WORKER_CONCURRENCY,
   MAX_WORKER_WAIT_MS,
   MIN_WORKER_WAIT_MS,
 } from '../constants/env.constants.js';
@@ -57,13 +59,8 @@ export const sectionSchemas = {
     PLANNER_PAGE_SIZE: int(500, 1),
   }),
   worker: z.object({
-    WORKER_CONCURRENCY: int(4, 1),
-    WORKER_MAX_MESSAGES: int(10, 1, 10),
+    // Lanes per process. Each receives, processes and settles one message at a time.
+    WORKER_CONCURRENCY: int(DEFAULT_WORKER_CONCURRENCY, 1, MAX_WORKER_CONCURRENCY),
     WORKER_WAIT_MS: int(10_000, MIN_WORKER_WAIT_MS, MAX_WORKER_WAIT_MS),
-  }),
-  ops: z.object({
-    // Closed by default: without a key every route except /health answers 503.
-    OPS_API_KEY: z.string().min(16, 'must be at least 16 characters').optional(),
-    OPS_API_PORT: int(8080, 1, 65_535),
   }),
 } as const;

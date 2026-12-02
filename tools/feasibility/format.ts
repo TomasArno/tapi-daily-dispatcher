@@ -7,6 +7,18 @@ function formatRow(p: ProviderAssessment): string {
   return `  ${p.provider.padEnd(16)} ${pad(int(p.records), 10)} ${pad(fixed(p.meanLatencyMs, 0), 9)} ${pad(int(p.requiredSeconds), 12)} ${pad(fixed(p.utilisation, 3), 6)}   ${VERDICT_LABELS[p.verdict].padEnd(14)} ${pad(p.minConcurrency, 8)} ${pad(int(p.capacityRecords), 12)}`;
 }
 
+/** What the numbers below assume, so a reader can tell which inputs to challenge. */
+function assumptionLines({ options }: Assessment): string[] {
+  return [
+    `  assumes: one call in flight per provider; its lane is busy from receiving the message to ` +
+      `deleting it, so each call costs the mean API latency plus ${options.overheadMs} ms of queue ` +
+      `and database round trips;`,
+    `           ${options.callsPerRecord} call(s) per record (1 + expected retries); ` +
+      `${int(options.daySeconds)} s in a day; the ${options.utilisationTarget} target leaves the ` +
+      `rest for retries, jitter and pauses`,
+  ];
+}
+
 /** Renders an assessment as the text report: a title line, the provider table and the totals. */
 export function formatAssessment(
   title: string,
@@ -21,6 +33,7 @@ export function formatAssessment(
     `${title}: ${int(totals.records)} records over ${totals.providers} providers — ` +
       `utilisation target ${options.utilisationTarget}, overhead ${options.overheadMs} ms/call, ` +
       `${options.callsPerRecord} call(s)/record`,
+    ...assumptionLines(assessment),
     TABLE_HEADER,
     ...shown.map(formatRow),
     ...(hidden > 0 ? [`  … ${hidden} more provider(s), all at lower utilisation`] : []),

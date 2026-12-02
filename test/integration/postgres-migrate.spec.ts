@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { ensureSlotIndex, migrate } from '../../src/infrastructure/postgres/index.js';
+import { createPool, ensureSlotIndex, migrate } from '../../src/infrastructure/postgres/index.js';
 import { MIGRATIONS } from '../../src/infrastructure/postgres/migrations/index.js';
 import { SLOT_INDEX_NAME } from '../../src/infrastructure/postgres/constants/slot-expression.constants.js';
-import { connectPostgres } from '../support/postgres.js';
+import { DATABASE_URL, connectPostgres } from '../support/postgres.js';
 
 const pool = await connectPostgres();
 
@@ -95,6 +95,60 @@ describe.skipIf(pool === null)('postgres migrations', () => {
     expect(results.filter((r) => r === 'present')).toHaveLength(3);
     expect(await slotIndex()).toMatchObject({ valid: true });
   });
+
+  describe('a source table that belongs to someone else', () => {
+    const id = randomUUID().replaceAll('-', '');
+    const source = `t_src_${id}`;
+    const own = `t_own_${id}`;
+    const role = `t_migrator_${id}`;
+    const password = randomUUID();
+
+    const database = new URL(DATABASE_URL).pathname.slice(1);
+    let roleCreated = false;
+
+    afterAll(async () => {
+      // The role owns its schema and holds a grant on the database: both go before the role can.
+      if (roleCreated) await pool?.query(`DROP OWNED BY "${role}" CASCADE`);
+
+      await pool?.query(`DROP SCHEMA IF EXISTS "${source}" CASCADE`);
+      await pool?.query(`DROP ROLE IF EXISTS "${role}"`);
+    });
+
+    it('migrates with read access only, once the owner has built the index', async () => {
+      if (!pool) return;
+
+      // What the owner of the table does: the table and its slot index exist before we arrive.
+      await pool.query(`CREATE SCHEMA "${source}"`);
+      await pool.query(
+        `CREATE TABLE "${source}"."queries" (
+           id BIGINT PRIMARY KEY, provider TEXT NOT NULL, endpoint TEXT NOT NULL, body JSONB NOT NULL
+         )`,
+      );
+      await ensureSlotIndex(pool, { sourceSchema: source });
+      await pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD '${password}'`);
+      roleCreated = true;
+      await pool.query(`GRANT CREATE ON DATABASE "${database}" TO "${role}"`);
+      await pool.query(`GRANT USAGE ON SCHEMA "${source}" TO "${role}"`);
+      await pool.query(`GRANT SELECT ON "${source}"."queries" TO "${role}"`);
+
+      const url = new URL(DATABASE_URL);
+
+      url.username = role;
+      url.password = password;
+
+      const migrator = createPool({ connectionString: url.toString(), max: 2 });
+
+      try {
+        expect(await migrate(migrator, { schema: own, sourceSchema: source })).toEqual({
+          applied: MIGRATIONS.map((m) => m.version),
+          slotIndex: 'present',
+        });
+      } finally {
+        await migrator.end();
+      }
+    });
+  });
+
   describe('history it does not understand', () => {
     const own = `t_${randomUUID().replaceAll('-', '')}`;
     const ownOptions = { schema: own, sourceSchema: own } as const;

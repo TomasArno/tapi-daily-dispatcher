@@ -53,6 +53,9 @@ jobs:
       - run: pnpm format:check
       - run: pnpm typecheck
       - run: pnpm test:coverage
+      # Concurrency bugs do not show up in example-based tests; each scenario must end with its expected result.
+      - name: Simulator scenarios
+        run: pnpm simulate -- --preset all
       - name: Integration tests
         run: pnpm test:integration
         env:

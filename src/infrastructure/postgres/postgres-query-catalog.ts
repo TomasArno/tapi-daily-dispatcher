@@ -6,7 +6,8 @@ import { decodeCursor, encodeCursor } from './cursor.js';
 import { slotExpression, sourceTable } from './slot-expression.js';
 import { LIST_COLUMNS, NOT_AN_ID_SQLSTATES } from './constants/postgres-query-catalog.constants.js';
 import type { PostgresCatalogOptions } from './types/postgres-query-catalog.types.js';
-import { run, toNumber } from './sql.js';
+import { SCAN_STATEMENT_TIMEOUT_MS } from './constants/sql.constants.js';
+import { run, runWithStatementTimeout, toNumber } from './sql.js';
 import type { Row } from './types/sql.types.js';
 
 /** SQL of the slot listing, exported so a test can EXPLAIN exactly what runs. */
@@ -106,10 +107,11 @@ export class PostgresQueryCatalog implements QueryCatalog {
     return this.toPage(rows, limit);
   }
 
-  /** Number of rows in the source table, valid or not. */
+  /** Number of rows in the source table, valid or not. A full count, so it gets the longer scan timeout. */
   async count(): Promise<number> {
-    const { rows } = await run(
+    const { rows } = await runWithStatementTimeout(
       this.pool,
+      SCAN_STATEMENT_TIMEOUT_MS,
       `SELECT count(*) AS n FROM ${sourceTable(this.sourceSchema)}`,
     );
 
@@ -126,6 +128,7 @@ export class PostgresQueryCatalog implements QueryCatalog {
         provider: row.provider,
         endpoint: row.endpoint,
         hasBody: row.has_body === true,
+        bodyBytes: typeof row.body_bytes === 'number' ? row.body_bytes : undefined,
       }),
     }));
     const invalid = parsed.filter(({ ref }) => !ref.ok);

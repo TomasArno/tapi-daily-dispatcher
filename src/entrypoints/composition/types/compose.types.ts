@@ -1,16 +1,12 @@
 import type {
   DrainInbox,
   ExecutionInbox,
-  GetExecution,
-  GetProviderHealth,
-  PauseProvider,
   ProcessExecution,
   PumpDueRetries,
   RecoverStuckExecutions,
-  ResumeProvider,
 } from '../../../dispatch/index.js';
 import type { PlanDueSlots } from '../../../planning/index.js';
-import type { ReconcileDay, SummarizeDay } from '../../../reconciliation/index.js';
+import type { ReconcileDay } from '../../../reconciliation/index.js';
 import type {
   BusinessCalendar,
   Clock,
@@ -39,9 +35,9 @@ export interface Closeable {
 /** What a long-running process reports at start-up and waits for before it starts working. */
 export interface StartupInfo {
   readonly clock: Clock;
-  /** Connections this process may open; part of the connection budget in docs/diseno.md §11. */
+  /** Connections this process may open; part of the connection budget in docs/diseno.md §6. */
   readonly poolSize: number;
-  /** Checked before the process starts working; the ops API also reports them as readiness. */
+  /** Checked before the process starts working; it waits while one of them is unavailable. */
   readonly dependencies: readonly DependencyCheck[];
 }
 
@@ -70,17 +66,6 @@ export interface WorkerApp extends Closeable, StartupInfo {
   readonly drainInbox: DrainInbox;
   readonly processExecution: ProcessExecution;
   readonly inbox: ExecutionInbox;
-}
-
-/** What the ops API process needs. */
-export interface OpsApp extends Closeable, StartupInfo {
-  readonly logger: Logger;
-  readonly getExecution: GetExecution;
-  readonly getProviderHealth: GetProviderHealth;
-  readonly pauseProvider: PauseProvider;
-  readonly resumeProvider: ResumeProvider;
-  readonly reconcileDay: ReconcileDay;
-  readonly summarizeDay: SummarizeDay;
 }
 
 /** What the `reconcile` CLI and the Lambda reconcile handler need. */

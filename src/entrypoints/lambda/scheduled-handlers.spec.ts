@@ -39,7 +39,8 @@ describe('reconcile handler', () => {
       calendar: world.calendar,
       catalog: world.catalog,
       executions: world.executions,
-      options: { pageSize: 10, missingSampleSize: 5 },
+      plannerState: world.plannerState,
+      options: { pageSize: 10, missingSampleSize: 5, leaseTtlMs: world.policy.leaseTtlMs },
     });
 
     return createReconcileHandler({ reconcileDay, calendar: world.calendar, clock: world.clock });

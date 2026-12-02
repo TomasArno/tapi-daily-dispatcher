@@ -4,8 +4,17 @@ import type { Delivery } from '../../dispatch/index.js';
 import { decodeMessage } from '../../infrastructure/sqs/index.js';
 import type { Result } from '../../shared/kernel/index.js';
 import { METRIC, describeError, ok } from '../../shared/kernel/index.js';
-import { RECORD_OUTCOME_KIND } from './constants/worker-handler.constants.js';
-import type { RecordOutcome, WorkerHandlerDeps } from './types/worker-handler.types.js';
+import {
+  CALL_OVERHEAD_MS,
+  GIVE_BACK_HOLD_MS,
+  RECORD_OUTCOME_KIND,
+} from './constants/worker-handler.constants.js';
+import type {
+  InvocationContext,
+  RecordOutcome,
+  TimeLeft,
+  WorkerHandlerDeps,
+} from './types/worker-handler.types.js';
 
 /**
  * SQS event → ProcessExecution, with partial batch failure.
@@ -18,10 +27,37 @@ import type { RecordOutcome, WorkerHandlerDeps } from './types/worker-handler.ty
  * hold duration: they stay behind it in the FIFO group, so they cannot overtake it, and without
  * the change they would stay invisible for the whole queue visibility timeout, stalling the
  * provider long after the hold ended.
+ *
+ * A group with several records can also run out of time. Before each record the handler checks
+ * that a whole call still fits in what is left of the invocation and of the messages' visibility.
+ * When it does not, the rest of the group is given back, visible at once, and reported failed. A
+ * call cut by the runtime would leave an open attempt and a lease behind until they expire.
+ *
+ * Giving a record back spends one of its receives. An invocation that starts without room for a
+ * single call would send every message to the dead-letter queue without ever calling the API, so
+ * it is logged as an error: the function timeout is below the request timeout plus the overhead.
  */
 export function createWorkerHandler(deps: WorkerHandlerDeps) {
-  return async (event: SQSEvent): Promise<SQSBatchResponse> => {
+  return async (event: SQSEvent, context: InvocationContext): Promise<SQSBatchResponse> => {
+    const startedAt = deps.clock.now();
+    /**
+     * What is left of the invocation or of the messages' visibility, whichever ends first. The
+     * messages became invisible when the event source received them, shortly before this started.
+     */
+    const timeLeft: TimeLeft = () =>
+      Math.min(
+        context.getRemainingTimeInMillis(),
+        deps.policy.queueVisibilityTimeoutMs - (deps.clock.now() - startedAt),
+      );
     const groups = new Map<string, SQSRecord[]>();
+
+    if (timeLeft() < callBudgetOf(deps)) {
+      deps.logger.error('invocation too short for one call, raise the function timeout', {
+        remainingMs: timeLeft(),
+        callBudgetMs: callBudgetOf(deps),
+        records: event.Records.length,
+      });
+    }
 
     for (const record of event.Records) {
       const key = record.attributes.MessageGroupId ?? record.messageId;
@@ -30,7 +66,7 @@ export function createWorkerHandler(deps: WorkerHandlerDeps) {
     }
 
     const failedPerGroup = await Promise.all(
-      [...groups.values()].map((records) => processGroup(deps, records)),
+      [...groups.values()].map((records) => processGroup(deps, records, timeLeft)),
     );
 
     return {
@@ -39,12 +75,25 @@ export function createWorkerHandler(deps: WorkerHandlerDeps) {
   };
 }
 
-/** Message ids of the first record that was not acked and everything after it. */
+/** Time a record needs to be sure that a call it starts also finishes. */
+function callBudgetOf(deps: WorkerHandlerDeps): number {
+  return deps.policy.requestTimeoutMs + CALL_OVERHEAD_MS;
+}
+
+/**
+ * Message ids of the first record that was not acked, or that there was no time for, and
+ * everything after it.
+ */
 async function processGroup(
   deps: WorkerHandlerDeps,
   records: readonly SQSRecord[],
+  timeLeft: TimeLeft,
 ): Promise<string[]> {
+  const callBudgetMs = callBudgetOf(deps);
+
   for (const [index, record] of records.entries()) {
+    if (timeLeft() < callBudgetMs) return giveBack(deps, records.slice(index));
+
     const outcome = await processRecord(deps, record);
 
     if (outcome.kind === RECORD_OUTCOME_KIND.ACKED) continue;
@@ -57,6 +106,17 @@ async function processGroup(
   }
 
   return [];
+}
+
+/** Returns the records there is no time for to the queue, for a fresh invocation to take. */
+async function giveBack(deps: WorkerHandlerDeps, records: readonly SQSRecord[]): Promise<string[]> {
+  deps.logger.info('batch cut short, no time left for another call', {
+    group: records[0]?.attributes.MessageGroupId ?? null,
+    records: records.length,
+  });
+  await holdAll(deps, records, GIVE_BACK_HOLD_MS);
+
+  return records.map((record) => record.messageId);
 }
 
 /** Undecodable successors are left alone: they are headed for the dead-letter queue anyway. */

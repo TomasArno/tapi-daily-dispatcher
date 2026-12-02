@@ -7,10 +7,9 @@ const utc = (iso: string): number => Date.parse(iso);
 describe('BusinessCalendar with zero offset', () => {
   const calendar = businessCalendar(0);
 
-  it('labels the day by the UTC date and counts slots from midnight', () => {
+  it('labels the day by the UTC date, from midnight to the last millisecond', () => {
     expect(calendar.businessDateOf(utc('2026-11-30T00:00:00Z'))).toBe('2026-11-30');
-    expect(calendar.slotOf(utc('2026-11-30T00:00:00Z'))).toBe(0);
-    expect(calendar.slotOf(utc('2026-11-30T23:59:59.999Z'))).toBe(1439);
+    expect(calendar.businessDateOf(utc('2026-11-30T23:59:59.999Z'))).toBe('2026-11-30');
   });
 
   it('places the deadline at the start of the next day', () => {
@@ -26,13 +25,10 @@ describe('BusinessCalendar with a non-zero offset (180 min, Argentina midnight)'
 
   it('keeps the previous business date until the offset has passed', () => {
     expect(calendar.businessDateOf(utc('2026-12-01T02:59:59.999Z'))).toBe('2026-11-30');
-    expect(calendar.slotOf(utc('2026-12-01T02:59:59.999Z'))).toBe(1439);
   });
 
   it('rolls over to the next business date exactly at the offset', () => {
     expect(calendar.businessDateOf(utc('2026-12-01T03:00:00Z'))).toBe('2026-12-01');
-    expect(calendar.slotOf(utc('2026-12-01T03:00:00Z'))).toBe(0);
-    expect(calendar.slotOf(utc('2026-12-01T03:01:00Z'))).toBe(1);
   });
 
   it('rolls over across a year boundary', () => {
@@ -60,7 +56,7 @@ describe('BusinessCalendar with a negative offset', () => {
     const calendar = businessCalendar(-60);
 
     expect(calendar.businessDateOf(utc('2026-11-29T23:00:00Z'))).toBe('2026-11-30');
-    expect(calendar.slotOf(utc('2026-11-29T23:30:00Z'))).toBe(30);
+    expect(calendar.startOf(toBusinessDate('2026-11-30'))).toBe(utc('2026-11-29T23:00:00Z'));
   });
 });
 

@@ -56,7 +56,7 @@ export function parseCommand(argv: readonly string[]): Command {
       DEFAULT_OPTIONS.utilisationTarget,
       (n) => n > 0 && n <= 1,
     ),
-    overhead: number('overhead-ms', values['overhead-ms'], 0, nonNegative),
+    overhead: number('overhead-ms', values['overhead-ms'], DEFAULT_OPTIONS.overheadMs, nonNegative),
     calls: number('calls-per-record', values['calls-per-record'], 1, (n) => n >= 1),
     scale: number('scale', values.scale, 1, (n) => n > 0),
     top: number('top', values.top, 0, positiveInt),

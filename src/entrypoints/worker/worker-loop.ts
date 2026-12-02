@@ -6,9 +6,9 @@ import { DEFAULT_BACKOFF } from './constants/worker-loop.constants.js';
 import type { WorkerLoopOptions } from './types/worker-loop.types.js';
 
 /**
- * One loop: receive-and-process until the signal aborts. The signal is only checked between
- * iterations, never passed into `runOnce`, so a batch already received is always finished and
- * acked (R25). Stopping only means no further receives.
+ * One lane: receive a message, process it and settle it, until the signal aborts. The signal is
+ * only checked between iterations, never passed into `runOnce`, so a message already received is
+ * always finished and acked (R25). Stopping only means no further receives.
  * Unexpected errors back off exponentially (reset by the next success) so a dead database does not
  * turn into a hot loop. Every iteration, failed or not, ends with a heartbeat.
  */
@@ -45,7 +45,10 @@ export async function runWorkerLoop(
   }
 }
 
-/** `concurrency` loops in parallel; resolves when every one has finished its in-flight work. */
+/**
+ * `concurrency` lanes in parallel, each with its own long poll, so none waits for another's call.
+ * Resolves when every one has finished the message it had.
+ */
 export async function runWorkerLoops(
   options: WorkerLoopOptions,
   signal: AbortSignal,
@@ -56,9 +59,9 @@ export async function runWorkerLoops(
 }
 
 /**
- * Oldest a loop's heartbeat may get before the worker counts as hung. One iteration is at most a
- * long poll plus a batch bounded by the request timeout, and a failed one adds the longest backoff
- * sleep; twice that leaves room for a slow database without hiding a hang.
+ * Oldest a lane's heartbeat may get before the worker counts as hung. One iteration is at most a
+ * long poll plus a message bounded by the request timeout, and a failed one adds the longest
+ * backoff sleep; twice that leaves room for a slow database without hiding a hang.
  */
 export function heartbeatMaxAgeMs(timing: {
   readonly waitMs: number;
@@ -71,8 +74,8 @@ export function heartbeatMaxAgeMs(timing: {
 }
 
 /**
- * How long the worker may take to stop after SIGTERM before it forces its own exit: the batch in
- * hand (bounded by the request timeout), the long poll already in flight, then closing the pools.
+ * How long the worker may take to stop after SIGTERM before it forces its own exit: the message
+ * in hand (bounded by the request timeout), the long poll already in flight, then closing the pools.
  * The orchestrator's stop timeout must be larger (ECS `stopTimeout`), or a deploy kills attempts.
  */
 export function workerShutdownBudgetMs(timing: {

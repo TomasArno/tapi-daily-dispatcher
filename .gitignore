@@ -8,3 +8,4 @@ coverage
 dist-tools
 CLAUDE.local.md
 .claude/settings.local.json
+results.sarif

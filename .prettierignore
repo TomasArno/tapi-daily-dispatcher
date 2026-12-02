@@ -3,3 +3,4 @@ coverage
 pnpm-lock.yaml
 node_modules
 dist-tools
+results.sarif

@@ -176,8 +176,8 @@ importers:
   .:
     dependencies:
       '@aws-sdk/client-sqs':
-        specifier: 3.1180.0
-        version: 3.1180.0
+        specifier: 3.1181.0
+        version: 3.1181.0
       fastify:
         specifier: 5.12.8
         version: 5.12.8
@@ -242,8 +242,8 @@ importers:
 
 packages:
 
-  '@aws-sdk/client-sqs@3.1180.0':
-    resolution: {integrity: sha512-uD8xb2SSU2f1f5wDGzCIZum8YAti6TBr0Eqf5DGaLeXz2/iu9GgXbD5PWJn/P7jSapCYaaFBHmLU1iTf8sdHIg==}
+  '@aws-sdk/client-sqs@3.1181.0':
+    resolution: {integrity: sha512-0nX2EdkrPmP7wqDVK7GiswDKsfELNEiWYnjCoY7nTdfxJBoLJaDW/Z9Csyy5P7cFqvVTB+2fL874LKiUgNkN4w==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/core@3.981.2':
@@ -1743,7 +1743,7 @@ packages:
 
 snapshots:
 
-  '@aws-sdk/client-sqs@3.1180.0':
+  '@aws-sdk/client-sqs@3.1181.0':
     dependencies:
       '@aws-sdk/core': 3.981.2
       '@aws-sdk/credential-provider-node': 3.972.99

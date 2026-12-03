@@ -26,7 +26,7 @@ an outcome means. Adapters translate what happened into a `CallOutcome` and deci
 | The decision           | `src/dispatch/domain/classify-outcome.ts`                                            |
 | Effect on the provider | `src/dispatch/domain/provider-health.ts`, only when a new kind of effect is needed   |
 | One test per row       | `src/dispatch/domain/classify-outcome.spec.ts`                                       |
-| The documented table   | `docs/especificacion.md` section 5, the "Error classification" table in `README.md`  |
+| The documented table   | `docs/especificacion.md` section 5                                                   |
 | The reasoning          | `docs/adr/0006-clasificacion-de-errores-con-alcance.md` when the rule itself changes |
 
 ## Rules

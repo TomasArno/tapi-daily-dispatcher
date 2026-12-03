@@ -52,4 +52,4 @@ errores y sin dos llamadas simultáneas al mismo proveedor.
 | [especificacion.md](especificacion.md)                 | El comportamiento exacto: invariantes I1 a I6, máquina de estados, tabla de errores, use cases y ports.                     |
 | [adr/](adr/README.md)                                  | Once decisiones, una por archivo, con contexto, alternativas y consecuencias.                                               |
 | [reglas-de-arquitectura.md](reglas-de-arquitectura.md) | Las reglas del código y cómo se verifica cada una.                                                                          |
-| [README del repositorio](../README.md)                 | Cómo correr y verificar el código (en inglés).                                                                              |
+| [README del repositorio](../README.md)                 | Para qué está el código y cómo correrlo.                                                                                    |

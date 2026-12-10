@@ -195,8 +195,8 @@ importers:
         specifier: 10.0.1
         version: 10.0.1(eslint@10.16.0)
       '@stylistic/eslint-plugin':
-        specifier: 6.0.1
-        version: 6.0.1(eslint@10.16.0)
+        specifier: 6.1.0
+        version: 6.1.0(eslint@10.16.0)
       '@types/aws-lambda':
         specifier: 8.10.164
         version: 8.10.164
@@ -216,8 +216,8 @@ importers:
         specifier: 10.1.9
         version: 10.1.9(eslint@10.16.0)
       eslint-plugin-jsdoc:
-        specifier: 65.6.2
-        version: 65.6.2(eslint@10.16.0)(typescript@6.0.3)
+        specifier: 65.7.4
+        version: 65.7.4(eslint@10.16.0)(typescript@6.0.3)
       fast-check:
         specifier: 4.11.0
         version: 4.11.0
@@ -225,8 +225,8 @@ importers:
         specifier: 13.2.0
         version: 13.2.0
       prettier:
-        specifier: 3.10.1
-        version: 3.10.1
+        specifier: 3.10.2
+        version: 3.10.2
       tsx:
         specifier: 4.23.15
         version: 4.23.15
@@ -350,8 +350,8 @@ packages:
     resolution: {integrity: sha512-K8M2b2ixqOiF5B+qYJIWIznFtvbD8biX2mj31pXmXAaTRUUd2x6anAFZk4GVGXz7sX9tOkx+z6TaQc/paeVCeg==}
     engines: {node: ^22.16.0 || >=24.0.0}
 
-  '@es-joy/jsdoccomment@1.2.4':
-    resolution: {integrity: sha512-aCFLuIdLW25lsNz1XGxc3NdT0HNJLH67iSkTyBwR5sZv/4mHWKjIhsc2lzA4OrQHDMvAHqKWCdVXcb9HVnEpOQ==}
+  '@es-joy/jsdoccomment@1.2.7':
+    resolution: {integrity: sha512-qiAtIC2V/yLKBM/2Ws8dT8g6GE2nngFbzkc2VKz3cc5e4p0OVbEgmCUjNG7wAPb+cCnmgVtlH+cjz/tTUwGvmQ==}
     engines: {node: ^22.22.2 || >=24.15.0}
 
   '@es-joy/resolve.exports@1.2.0':
@@ -754,8 +754,8 @@ packages:
     resolution: {integrity: sha512-lCA6QG22dPk9ecHbv91jDQZsmtPUjdS1aE2Il6NNPqe7DrYc0dZQi6DhcESk2KYXH2sp5xbAcGdYMZDFnuzA2A==}
     engines: {node: '>=18.0.0'}
 
-  '@stylistic/eslint-plugin@6.0.1':
-    resolution: {integrity: sha512-7nyi2RmGIuzBYGq5C8cFaoQsh+COfo6oHMWCygzg2iaqJJ4RDThaKCMYRkkOUAQWv80R7sbBbpuKZfulH7bFcw==}
+  '@stylistic/eslint-plugin@6.1.0':
+    resolution: {integrity: sha512-U6X+5shXSFpniAR4Pi4O+ccDxscyky6obXKd+O5P8pGPkGwo4vTdsXynA0ldCi4lwpEPdDLtZbAsci+AnpMvXw==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=24}
     peerDependencies:
       eslint: ^9.0.0 || ^10.0.0
@@ -1010,8 +1010,8 @@ packages:
     peerDependencies:
       eslint: '>=7.0.0'
 
-  eslint-plugin-jsdoc@65.6.2:
-    resolution: {integrity: sha512-4BMOtuBVn4s5iTtGzsdpM38YPst1M+SYByvrUXqKtBEsm0q/9WTjtgmXXlK4E6MNYUKQHoHTGMqgN8k3QYb8kg==}
+  eslint-plugin-jsdoc@65.7.4:
+    resolution: {integrity: sha512-ECFcASds9u6TDjEV1gPKLBu0tXcUUDMXhHlqGK4HgF38l99Bi+ydfwSQX/BhmwC5fbtSX5rPiFWPJJiSxKnZ4w==}
     engines: {node: ^22.22.2 || >=24.15.0}
     peerDependencies:
       eslint: ^7.0.0 || ^8.0.0 || ^9.0.0 || ^10.0.0
@@ -1199,8 +1199,8 @@ packages:
   js-tokens@10.0.2:
     resolution: {integrity: sha512-DXL98F5NsFBwDz7kcb4UUlrg9ePDgBCPjK4inUYi5gahxsTrKNW8Oh6F3WAuh7hntbP41EL/DkUYccRsDfLQLQ==}
 
-  jsdoc-type-pratt-parser@9.5.0:
-    resolution: {integrity: sha512-Qu/AuBJocEUhxq187P4Ud7xGBHB+NhtrclSrS7Utkr6uNeeh8BrZ5+Ax/AGe8VXQLGY+4oYgbUp04hY8iGsIWA==}
+  jsdoc-type-pratt-parser@9.5.1:
+    resolution: {integrity: sha512-kdYJpnvQhLMYvnVVvRjn8SC/o/7bBF3sh6L+ByjLcmc+14XTAZSjJYrIUP8QFcbbhQmwPWzIWTOEHcUoXaiO3A==}
     engines: {node: ^22.22.2 || >=24.15.0}
 
   json-schema-ref-resolver@3.0.1:
@@ -1452,8 +1452,8 @@ packages:
     resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
     engines: {node: '>= 0.8.0'}
 
-  prettier@3.10.1:
-    resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
+  prettier@3.10.2:
+    resolution: {integrity: sha512-VQGIFOC0JNYLvfT57+Tre9wvgpc1Njx0JcnTDwRD6IFQGPTfPMghvi2A7gSwa/I0emKTK4KpBIN4mWYHyCDNDQ==}
     engines: {node: '>=14'}
     hasBin: true
 
@@ -1927,7 +1927,7 @@ snapshots:
     dependencies:
       '@es-joy/estraverse': 7.1.1
       '@es-joy/esutils': 3.0.0
-      '@es-joy/jsdoccomment': 1.2.4
+      '@es-joy/jsdoccomment': 1.2.7
       '@types/estree': 1.0.11
       esprima: 4.0.1
       optionator: 0.9.4
@@ -1940,13 +1940,13 @@ snapshots:
     dependencies:
       '@types/estree': 1.0.11
 
-  '@es-joy/jsdoccomment@1.2.4':
+  '@es-joy/jsdoccomment@1.2.7':
     dependencies:
       '@types/estree': 1.0.11
       '@typescript-eslint/types': 8.74.0
       comment-parser: 1.4.11
       esquery: 1.7.0
-      jsdoc-type-pratt-parser: 9.5.0
+      jsdoc-type-pratt-parser: 9.5.1
 
   '@es-joy/resolve.exports@1.2.0': {}
 
@@ -2213,7 +2213,7 @@ snapshots:
     dependencies:
       tslib: 2.9.1
 
-  '@stylistic/eslint-plugin@6.0.1(eslint@10.16.0)':
+  '@stylistic/eslint-plugin@6.1.0(eslint@10.16.0)':
     dependencies:
       '@eslint-community/eslint-utils': 4.10.1(eslint@10.16.0)
       '@typescript-eslint/types': 8.74.0
@@ -2500,10 +2500,10 @@ snapshots:
     dependencies:
       eslint: 10.16.0
 
-  eslint-plugin-jsdoc@65.6.2(eslint@10.16.0)(typescript@6.0.3):
+  eslint-plugin-jsdoc@65.7.4(eslint@10.16.0)(typescript@6.0.3):
     dependencies:
       '@es-joy/escodegen': 5.0.1
-      '@es-joy/jsdoccomment': 1.2.4
+      '@es-joy/jsdoccomment': 1.2.7
       '@es-joy/resolve.exports': 1.2.0
       '@typescript-eslint/utils': 8.74.0(eslint@10.16.0)(typescript@6.0.3)
       are-docs-informative: 0.1.2
@@ -2718,7 +2718,7 @@ snapshots:
 
   js-tokens@10.0.2: {}
 
-  jsdoc-type-pratt-parser@9.5.0:
+  jsdoc-type-pratt-parser@9.5.1:
     dependencies:
       '@types/estree': 1.0.11
 
@@ -2957,7 +2957,7 @@ snapshots:
 
   prelude-ls@1.2.1: {}
 
-  prettier@3.10.1: {}
+  prettier@3.10.2: {}
 
   process-warning@5.1.1: {}
 

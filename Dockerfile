@@ -14,7 +14,7 @@
 # Base image pinned to an exact version and the multi-arch index digest (R36): the tag stays
 # readable, the digest makes the build reproducible. Written out in both FROM lines, not through an
 # ARG, because Dependabot's docker updater only bumps literal FROM references.
-FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS base
+FROM node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS base
 # pnpm comes from the "packageManager" field of package.json, so the version is pinned in one place.
 RUN corepack enable
 WORKDIR /app
@@ -33,7 +33,7 @@ FROM base AS prod-deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod
 
-FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
+FROM node:26.14.0-alpine3.24@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
